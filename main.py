@@ -5,6 +5,7 @@ Starts the Telegram bot and schedules the periodic news check.
 import asyncio
 import logging
 import sys
+import time
 import warnings
 
 # Silence harmless shutdown warning from python-telegram-bot on Ctrl+C:
@@ -243,6 +244,26 @@ async def job_check_news(context) -> None:
     await check_news(context.application, project_name)
 
 
+_footage_alert_sig: str = ""
+_footage_alert_at: float = 0.0
+_FOOTAGE_ALERT_COOLDOWN = 6 * 3600
+
+
+async def _alert_footage(context, text: str) -> None:
+    """Шлёт админу сообщение об ошибке footage DB (одинаковое — не чаще раза в 6 ч)."""
+    global _footage_alert_sig, _footage_alert_at
+    now = time.time()
+    if text == _footage_alert_sig and now - _footage_alert_at < _FOOTAGE_ALERT_COOLDOWN:
+        return
+    try:
+        await context.bot.send_message(
+            chat_id=TELEGRAM_ADMIN_CHAT_ID, text=text[:4000], disable_web_page_preview=True,
+        )
+        _footage_alert_sig, _footage_alert_at = text, now
+    except Exception:
+        logger.exception("Не удалось отправить алерт о footage DB")
+
+
 async def job_update_footage(context) -> None:
     """Периодическая подкачка новых Shorts в FOOTAGE DATABASE + индексация.
 
@@ -259,8 +280,13 @@ async def job_update_footage(context) -> None:
             )
         else:
             logger.info("Footage DB: новых роликов нет")
-    except Exception:
+        if footage_db.LAST_ERRORS:
+            await _alert_footage(
+                context, "⚠️ Footage DB: ошибки подкачки\n\n" + "\n\n".join(footage_db.LAST_ERRORS),
+            )
+    except Exception as exc:
         logger.exception("Ошибка обновления footage DB")
+        await _alert_footage(context, f"❌ Footage DB: обновление упало\n\n{type(exc).__name__}: {exc}")
 
 
 # ---------------------------------------------------------------------------

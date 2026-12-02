@@ -376,12 +376,17 @@ def download_shorts(
                 )
             except subprocess.TimeoutExpired:
                 logger.error("yt-dlp update timed out after 1h")
+                LAST_ERRORS.append(f"{channel_url}: yt-dlp завис (таймаут 1ч)")
                 break
             stderr = r.stderr or ""
             if r.returncode not in (0, 101):
                 logger.warning("yt-dlp update rc=%d: %s", r.returncode, stderr[-400:])
+                LAST_ERRORS.append(f"{channel_url}: yt-dlp rc={r.returncode}: {stderr[-300:].strip()}")
             elif "ERROR:" in stderr:
                 logger.warning("yt-dlp update errors: %s", stderr[-400:])
+                n_err = stderr.count("ERROR:")
+                last = [l for l in stderr.splitlines() if "ERROR:" in l][-1]
+                LAST_ERRORS.append(f"{channel_url}: {n_err} ошибок yt-dlp, напр.: {last.strip()[:250]}")
             if "needs to be reloaded" not in stderr or attempt == max_attempts:
                 break
             logger.info("yt-dlp: 'page needs to be reloaded', повтор %d/%d", attempt + 1, max_attempts)
@@ -397,6 +402,9 @@ def download_shorts(
 
 
 _UPDATE_LOCK = asyncio.Lock()
+
+# Ошибки скачивания, накопленные в последнем update() — main.py шлёт их админу.
+LAST_ERRORS: list[str] = []
 
 
 async def update(
@@ -420,6 +428,7 @@ async def update(
         chans = list(channels)
 
     async with _UPDATE_LOCK:
+        LAST_ERRORS.clear()
         downloaded = 0
         for ch in chans:
             downloaded += await asyncio.to_thread(
@@ -955,6 +964,24 @@ _ORG_UFC_PENALTY = float(os.getenv("FOOTAGE_ORG_UFC_PENALTY", "0.6"))
 _ORG_OFF_ACTION_PENALTY = float(os.getenv("FOOTAGE_ORG_OFF_ACTION_PENALTY", "0.3"))
 
 
+# Псевдонимы бойцов: планировщик называет бойца по новости («Shara Bullet»), а в базе он
+# записан по-разному («Shara/Sharabutdin/Sharaputdin Magomedov»). Без приведения к одному
+# ключу клипы бойца получали штраф «не из сюжета» и не находились.
+_FIGHTER_ALIASES: dict[str, str] = {
+    "shara bullet": "shara magomedov",
+    "shara": "shara magomedov",
+    "sharabutdin magomedov": "shara magomedov",
+    "sharaputdin magomedov": "shara magomedov",
+    "sharabutdin": "shara magomedov",
+    "sharaputdin": "shara magomedov",
+}
+
+
+def _canon_fighter(name: str) -> str:
+    n = re.sub(r"\s+", " ", (name or "").strip().lower())
+    return _FIGHTER_ALIASES.get(n, n)
+
+
 def detect_story_org(scenes: list[dict]) -> dict | None:
     """Профиль не-UFC организации, о которой сюжет, либо None (обычный UFC-сюжет)."""
     text = " ".join(
@@ -1013,8 +1040,8 @@ def _org_adjustment(record: dict, org: dict | None) -> float:
 
 def _keyword_bonus(record: dict, subjects: list[str], actions: list[str]) -> float:
     bonus = 0.0
-    rec_fighters = " ".join(record.get("fighter", [])).lower()
-    subj = [(s or "").strip().lower() for s in subjects]
+    rec_fighters = " ".join(_canon_fighter(f) for f in record.get("fighter", []))
+    subj = [_canon_fighter(s) for s in subjects]
     matched = [s for s in subj if s and s in rec_fighters]
     if matched:
         bonus += 0.25
@@ -1033,7 +1060,7 @@ def _off_topic_penalty(
 ) -> float:
     if not story_subjects:
         return 0.0
-    rec_fighters = [f.strip().lower() for f in record.get("fighter", []) if f and f.strip()]
+    rec_fighters = [_canon_fighter(f) for f in record.get("fighter", []) if f and f.strip()]
     if not rec_fighters:
         return 0.0
 
@@ -1061,7 +1088,7 @@ def _score_record(
     emb = record.get("embedding") or []
     sim = cosine(q_emb, emb) if emb else 0.0
     scene_subjects = frozenset(
-        s.strip().lower() for s in subjects if isinstance(s, str) and s.strip()
+        _canon_fighter(s) for s in subjects if isinstance(s, str) and s.strip()
     )
     return (
         sim
@@ -1114,7 +1141,7 @@ async def match_scenes(scenes: list[dict]) -> list[dict | None]:
     # _off_topic_penalty). Empty when the plan never named anyone (heuristic
     # fallback) — penalty is a no-op in that case, same as before this change.
     story_subjects = frozenset(
-        s.strip().lower()
+        _canon_fighter(s)
         for sc in scenes
         for s in (sc.get("subject") or [])
         if isinstance(s, str) and s.strip()

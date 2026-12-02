@@ -32,6 +32,7 @@ import carousel_builder
 import youtube_publisher
 import vk_publisher
 import threads_publisher
+import fighter_facts
 import config
 from config import (
     TELEGRAM_BOT_TOKEN,
@@ -388,7 +389,7 @@ for _logger_name in (
     "instagram_publisher", "instagram_carousel_publisher",
     "youtube_publisher", "github_uploader", "thumbnail_generator",
     "carousel_builder", "vk_publisher", "threads_publisher",
-    "footage_db", "planner",
+    "footage_db", "planner", "fighter_facts",
 ):
     logging.getLogger(_logger_name).addHandler(_detail_handler)
 
@@ -1322,6 +1323,77 @@ def api_create_manual_post():
 
     threading.Thread(target=_run, daemon=True, name=f"vidgen-{post_id}").start()
     return jsonify({"success": True, "post_id": post_id, "message": "Manual post created — generating video"})
+
+
+@app.route("/api/posts/career", methods=["POST"])
+def api_create_career_post():
+    """"<Fighter> — Career So Far": verified facts (UFC.com + Wikipedia) → post → Short.
+
+    JSON body: {fighter: str, lang: 'en'|'ru'|'both' (default 'both'), refresh: bool}.
+    The facts become the post text, so the normal script prompt (which only uses
+    facts from the post text) writes a grounded narration.
+    """
+    body = request.get_json(silent=True) or {}
+    name = re.sub(r"\s+", " ", str(body.get("fighter") or "")).strip()
+    lang = body.get("lang", "both")
+    if not re.fullmatch(r"[A-Za-z][A-Za-z .'\-]{2,59}", name):
+        return jsonify({"error": "fighter must be a Latin full name, e.g. 'Islam Makhachev'"}), 400
+    if lang not in ("en", "ru", "both"):
+        return jsonify({"error": "lang must be 'en', 'ru', or 'both'"}), 400
+
+    langs = ["en", "ru"] if lang == "both" else [lang]
+    refresh = bool(body.get("refresh", False))
+
+    async def _collect():
+        return await fighter_facts.get_facts_multi(name, langs, limit=6, refresh=refresh)
+
+    try:
+        data = _run_async(_collect())
+    except Exception as exc:
+        logger.exception("Career post: fact collection failed")
+        return jsonify({"error": f"Failed to collect facts: {exc}"}), 500
+
+    texts = {lg: fighter_facts.format_for_prompt(d, tags=False) for lg, d in data.items()}
+    n_facts = min(len(d["facts"]) for d in data.values())
+    if n_facts < 3:
+        return jsonify({"error": f"Not enough verified facts for '{name}' ({n_facts}) — check the name or sources"}), 422
+
+    primary = texts.get("en") or texts["ru"]
+    title_lang = "ru" if "ru" in data else "en"
+    title = _run_async(fighter_facts.make_title(name, data[title_lang]["facts"], title_lang))
+    project = config.DEFAULT_PROJECT
+    try:
+        post_id = db.create_scheduled_post(
+            article_url="",
+            article_title=title[:300],
+            post_text=primary,
+            image_paths=[],
+            scheduled_at=datetime.now(),
+            ru_post_text=texts.get("ru") or primary,
+            project=project,
+        )
+    except Exception as exc:
+        logger.exception("Career post: DB insert failed")
+        return jsonify({"error": f"Failed to create post: {exc}"}), 500
+
+    def _run():
+        try:
+            _push(post_id, f"Career So Far: {n_facts} verified facts for {name}", "progress")
+            _run_async(_generate_video(post_id, lang))
+        except Exception as exc:
+            _push(post_id, f"Fatal error: {exc}", "error")
+        finally:
+            with _tasks_lock:
+                q_ref = _task_queues.get(post_id)
+            if q_ref is not None:
+                q_ref.put(None)
+
+    with _tasks_lock:
+        _task_queues[post_id] = queue.Queue()
+        _task_logs[post_id] = []
+
+    threading.Thread(target=_run, daemon=True, name=f"vidgen-{post_id}").start()
+    return jsonify({"success": True, "post_id": post_id, "facts": n_facts})
 
 
 @app.route("/api/posts/<int:post_id>/generate-video", methods=["POST"])

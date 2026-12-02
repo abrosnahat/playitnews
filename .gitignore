@@ -7,6 +7,8 @@ data.db
 images/
 videos/
 footage_db/
+fighter_facts/
+fighter_facts/
 playitnews.log
 client_secrets.json
 client_secret_*.json

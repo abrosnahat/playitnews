@@ -1727,6 +1727,10 @@
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 1a3 3 0 0 0-3 3v8a3 3 0 0 0 6 0V4a3 3 0 0 0-3-3Z"/><path d="M19 10v2a7 7 0 0 1-14 0v-2"/><path d="M12 19v4"/><path d="M8 23h8"/></svg>
         </button>
 
+        <button class="icon-btn" id="careerBtn" title="Career So Far: video from verified fighter facts" onclick="createCareerPost()">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M6 9H4.5a2.5 2.5 0 0 1 0-5H6"/><path d="M18 9h1.5a2.5 2.5 0 0 0 0-5H18"/><path d="M4 22h16"/><path d="M10 14.66V17c0 .55-.47.98-.97 1.21C7.85 18.75 7 20.24 7 22"/><path d="M14 14.66V17c0 .55.47.98.97 1.21C16.15 18.75 17 20.24 17 22"/><path d="M18 2H6v7a6 6 0 0 0 12 0V2Z"/></svg>
+        </button>
+
         <button class="new-btn" id="newPostBtn" title="Create a post from pasted text" onclick="openManualModal()">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M12 5v14"/><path d="M5 12h14"/></svg>
           New
@@ -3527,6 +3531,34 @@
         } finally {
           submitBtn.disabled = false;
           submitBtn.textContent = "Generate video";
+        }
+      }
+
+      async function createCareerPost() {
+        const name = (prompt("Fighter full name (Latin), e.g. Islam Makhachev") || "").trim();
+        if (!name) return;
+        const btn = document.getElementById("careerBtn");
+        btn.disabled = true;
+        toast(`Collecting verified facts for ${name}…`, "success");
+        try {
+          const res = await fetch("/api/posts/career", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ fighter: name, lang: "both" }),
+          });
+          const data = await res.json();
+          if (!res.ok || data.error) {
+            toast(data.error || `HTTP ${res.status}`, "error");
+            return;
+          }
+          toast(`${data.facts} facts found — generating video…`, "success");
+          currentPage = 1;
+          await loadPosts(true);
+          _reconnectActiveTasks();
+        } catch (e) {
+          toast(`Failed: ${e.message}`, "error");
+        } finally {
+          btn.disabled = false;
         }
       }
 
