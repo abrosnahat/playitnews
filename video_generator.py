@@ -56,6 +56,15 @@ VID_W = 1080
 VID_H = 1920
 VID_FPS = 30
 
+# Green-screen promo banner (1080x1920, chroma key 0x00ff00, own audio track)
+# overlaid at the end of Russian videos.
+RU_BANNER_PATH = os.path.join(
+    os.path.dirname(os.path.abspath(__file__)), "assets", "MOYA_ZHIZN.mp4",
+)
+BANNER_AUDIO_VOLUME = 0
+# Subtitles move above the banner (it occupies y≈1216–1660) while it plays.
+_BANNER_SUB_CENTER_Y = 1080
+
 TTS_VOICE    = "en-US-AndrewMultilingualNeural"  # English — warm, authentic
 TTS_VOICE_RU = "ru-RU-DmitryNeural"              # Russian — Microsoft Neural TTS
 TTS_RATE     = "+15%"   # EN: 15% faster → targets 18–25s video length for max retention
@@ -573,6 +582,7 @@ async def _burn_subtitles_pillow(
     output_mp4: str,
     workdir: str,
     hook_text: str | None = None,
+    banner_window: tuple[float, float] | None = None,
 ) -> bool:
     """
     Burn subtitles using frame extraction + Pillow composite + single re-encode.
@@ -656,7 +666,11 @@ async def _burn_subtitles_pillow(
                 _render_hook_card_onto(hook_text, overlay, t)
             if text:
                 scale = _bounce_scale(t - cue_start)
-                _render_subtitle_onto(text, overlay, scale=scale)
+                over_banner = banner_window and banner_window[0] <= t < banner_window[1]
+                _render_subtitle_onto(
+                    text, overlay, scale=scale,
+                    center_y=_BANNER_SUB_CENTER_Y if over_banner else None,
+                )
             combined = Image.alpha_composite(base, overlay).convert("RGB")
             combined.save(fpath, "PNG")
         except Exception as exc:
@@ -2903,13 +2917,15 @@ async def _assemble_video(
     n_article_clips: int = 0,
     clip_durations: list[float] | None = None,
     hook_text: str | None = None,
+    add_banner: bool = False,
 ) -> bool:
     """
     Assemble portrait video:
       1. Build per-item silent segments (equal screen time)
       2. Concat segments
       3. Overlay TTS audio
-      4. Burn subtitles
+      4. (optional) Overlay the green-screen promo banner at the end
+      5. Burn subtitles
     Final file written to output_path.
     """
     audio_dur = _get_audio_duration(audio_path)
@@ -3053,11 +3069,48 @@ async def _assemble_video(
         else:
             logger.warning("Music mixing failed — continuing without background music")
 
+    # ── Step 3.7: optional promo banner (green-screen overlay + its audio) ───
+    banner_window: tuple[float, float] | None = None
+    if add_banner and os.path.exists(RU_BANNER_PATH):
+        banner_dur = _get_audio_duration(RU_BANNER_PATH)
+        # Banner always plays at the very end; if the video is shorter than
+        # the banner it starts at 0 and is cut together with the video.
+        b_start = max(0.0, audio_dur - banner_dur)
+        if banner_dur > 0:
+            delay_ms = int(b_start * 1000)
+            banner_mp4 = os.path.join(workdir, "banner_mixed.mp4")
+            ok_banner = await _run_async(
+                [
+                    "ffmpeg", "-y",
+                    "-i", mixed_mp4,
+                    "-i", RU_BANNER_PATH,
+                    "-filter_complex",
+                    "[1:v]chromakey=0x00ff00:0.12:0.06,despill=type=green,"
+                    f"format=yuva420p,setpts=PTS-STARTPTS+{b_start:.3f}/TB[bn];"
+                    "[0:v][bn]overlay=eof_action=pass:format=auto,format=yuv420p[v];"
+                    f"[1:a]volume={BANNER_AUDIO_VOLUME},adelay={delay_ms}|{delay_ms}[ba];"
+                    "[0:a][ba]amix=inputs=2:normalize=0:duration=first[a]",
+                    "-map", "[v]", "-map", "[a]",
+                    *_video_encoder_args(crf=20),
+                    "-c:a", "aac",
+                    "-t", f"{audio_dur:.3f}",
+                    banner_mp4,
+                ],
+                timeout=300,
+            )
+            if ok_banner:
+                mixed_mp4 = banner_mp4
+                banner_window = (b_start, audio_dur)
+                logger.info("Banner overlaid at %.1f–%.1f s", *banner_window)
+            else:
+                logger.warning("Banner overlay failed — continuing without banner")
+
     # ── Step 4: burn subtitles (Pillow PNG → ffmpeg overlay) ───────────────
     # Uses only the always-available `overlay` filter — no libass/libfreetype.
     final_mp4 = os.path.join(workdir, "final.mp4")
     subs_ok = await _burn_subtitles_pillow(
         mixed_mp4, cues, final_mp4, workdir, hook_text=hook_text,
+        banner_window=banner_window,
     )
     if not subs_ok:
         logger.warning("Subtitle burn failed — sending video without subtitles")
@@ -3510,6 +3563,7 @@ async def create_short_video(
             n_article_clips=n_article_clips,
             clip_durations=fdb_durations,
             hook_text=hook_text,
+            add_banner=(lang == "ru"),
         )
         return output_path if ok else None
 
