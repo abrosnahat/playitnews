@@ -286,9 +286,10 @@ elif _YT_COOKIES_BROWSER.lower() in ("", "none", "off", "0"):
 else:
     _YT_COOKIE_ARGS = ["--cookies-from-browser", _YT_COOKIES_BROWSER]
 
-# YouTube extractor args: tv_downgraded client works best with authenticated cookies
-# (per yt-dlp docs: used for free accounts when logged-in cookies are passed)
-_YT_EXTRACTOR_ARGS = ["--extractor-args", "youtube:player_client=tv_downgraded,web_safari"]
+# YouTube extractor args: player_client намеренно не задаём — явный
+# tv_downgraded,web_safari даёт "The page needs to be reloaded" с cookies;
+# клиенты по умолчанию у yt-dlp работают.
+_YT_EXTRACTOR_ARGS: list[str] = []
 
 # Sleep between requests to avoid YouTube rate-limiting / bot detection
 _YT_SLEEP_ARGS = ["--sleep-requests", "1", "--sleep-interval", "2"]

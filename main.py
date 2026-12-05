@@ -367,10 +367,13 @@ def main() -> None:
         job_queue.run_repeating(
             job_update_footage,
             interval=FOOTAGE_UPDATE_HOURS * 3600,
-            first=300,  # через 5 мин после старта (не мешаем первой проверке новостей)
+            first=60,  # через 1 мин после старта (не мешаем первой проверке новостей)
             name="footage-update",
         )
-        logger.info("Footage DB: автоподкачка новых Shorts каждые %d ч", FOOTAGE_UPDATE_HOURS)
+        logger.info(
+            "Footage DB: первый запуск через 1 мин, далее автоподкачка каждые %d ч",
+            FOOTAGE_UPDATE_HOURS,
+        )
 
     logger.info(
         "Бот запущен. Проектов: %d. Публикация по Approve.",
