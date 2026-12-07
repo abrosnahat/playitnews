@@ -38,6 +38,7 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import datetime
 import difflib
 import json
 import logging
@@ -89,6 +90,10 @@ EMBED_MODEL = os.getenv("FOOTAGE_EMBED_MODEL", "gemini-embedding-001")
 EMBED_DIM = int(os.getenv("FOOTAGE_EMBED_DIM", "768"))
 # Минимальный итоговый score, при котором клип считается подходящим сцене
 MIN_MATCH_SCORE = float(os.getenv("FOOTAGE_MIN_SCORE", "0.45"))
+# Предпочтение свежим клипам: бонус линейно падает от FOOTAGE_RECENCY_BONUS (сегодня)
+# до 0 за FOOTAGE_RECENCY_DAYS дней. Применяется только к клипам, уже прошедшим порог.
+RECENCY_BONUS = float(os.getenv("FOOTAGE_RECENCY_BONUS", "0.12"))
+RECENCY_DAYS = float(os.getenv("FOOTAGE_RECENCY_DAYS", "730"))
 
 # Пейсинг Gemini-вызовов при индексации: free tier = 15 RPM на ключ.
 # Держим 12 вызовов/мин (запас на ретраи), чтобы не ловить 429 и не
@@ -1038,6 +1043,18 @@ def _org_adjustment(record: dict, org: dict | None) -> float:
     return adj
 
 
+def _recency_bonus(record: dict, today: datetime.date | None = None) -> float:
+    raw = str(record.get("upload_date") or "")
+    if RECENCY_BONUS <= 0 or RECENCY_DAYS <= 0 or len(raw) != 8:
+        return 0.0
+    try:
+        uploaded = datetime.datetime.strptime(raw, "%Y%m%d").date()
+    except ValueError:
+        return 0.0
+    age_days = max(0, ((today or datetime.date.today()) - uploaded).days)
+    return RECENCY_BONUS * max(0.0, 1.0 - age_days / RECENCY_DAYS)
+
+
 def _keyword_bonus(record: dict, subjects: list[str], actions: list[str]) -> float:
     bonus = 0.0
     rec_fighters = " ".join(_canon_fighter(f) for f in record.get("fighter", []))
@@ -1151,6 +1168,7 @@ async def match_scenes(scenes: list[dict]) -> list[dict | None]:
     if story_org:
         logger.info("[FOOTAGE] story is about non-UFC org '%s' — penalizing UFC clips", story_org["name"])
 
+    today = datetime.date.today()
     used_files: set[str] = set()
     picks: list[dict | None] = []
     for si, (sc, q_emb) in enumerate(zip(scenes, q_embs)):
@@ -1162,6 +1180,8 @@ async def match_scenes(scenes: list[dict]) -> list[dict | None]:
             if not os.path.exists(path):
                 continue
             score = _score_record(r, q_emb, subjects, actions, story_subjects, story_org)
+            if score >= MIN_MATCH_SCORE:
+                score += _recency_bonus(r, today)
             if si == 0 and _HOOK_ACTION_BONUS > 0:
                 rec_actions = {a.lower() for a in (r.get("action") or []) if isinstance(a, str)}
                 if rec_actions & _HOOK_ACTIONS:
