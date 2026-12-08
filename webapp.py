@@ -1098,6 +1098,212 @@ def api_media():
 
 
 # ---------------------------------------------------------------------------
+# Routes: footage DB review ("check indexed clips, fix wrong tags")
+# ---------------------------------------------------------------------------
+
+_footage_cache = {"mtime": None, "records": [], "fighters": [], "total": 0, "reviewed": 0}
+_footage_cache_lock = threading.Lock()
+# Flask is threaded: concurrent load→modify→save cycles on index.json would
+# lose updates and interleave writes into a corrupt file, so they are serialized.
+_footage_write_lock = threading.Lock()
+
+
+def _serialized_footage_write(fn):
+    import functools
+
+    @functools.wraps(fn)
+    def wrapper(*args, **kwargs):
+        with _footage_write_lock:
+            return fn(*args, **kwargs)
+    return wrapper
+
+def _footage_snapshot():
+    """Lightweight (embedding-free) view of footage_db/index.json, reloaded
+    only when the file changes — the index is tens of MB because of embeddings."""
+    import footage_db as fdb
+    try:
+        mtime = os.path.getmtime(fdb.INDEX_PATH)
+    except OSError:
+        mtime = None
+    with _footage_cache_lock:
+        if _footage_cache["mtime"] == mtime and mtime is not None:
+            return _footage_cache
+        records, counts, reviewed = [], {}, 0
+        for r in fdb.load_index():
+            for f in r.get("fighter", []):
+                counts[f] = counts.get(f, 0) + 1
+            if r.get("reviewed"):
+                reviewed += 1
+                continue
+            records.append({
+                "id": r.get("id", ""),
+                "file": r.get("file", ""),
+                "title": r.get("title", ""),
+                "fighter": r.get("fighter", []),
+                "action": r.get("action", []),
+                "event": r.get("event", ""),
+                "description": r.get("description", ""),
+                "duration": r.get("duration", 0),
+                "upload_date": r.get("upload_date", ""),
+                "needs_review": r.get("needs_review") or [],
+                "media_path": fdb.clip_abspath(r),
+                "missing": not os.path.exists(fdb.clip_abspath(r)),
+            })
+        # Подозрительные записи (needs_review) — в начало очереди
+        records.sort(key=lambda x: 0 if x["needs_review"] else 1)
+        _footage_cache.update(
+            mtime=mtime,
+            records=records,
+            fighters=[n for n, _ in sorted(counts.items(), key=lambda kv: -kv[1])[:300]],
+            total=len(records) + reviewed,
+            reviewed=reviewed,
+        )
+        return _footage_cache
+
+
+def _footage_forget(video_id: str):
+    """Drop a handled clip from the cached queue so the list stays consistent
+    without re-reading the whole index."""
+    with _footage_cache_lock:
+        recs = _footage_cache["records"]
+        _footage_cache["records"] = [r for r in recs if r["id"] != video_id]
+        if len(_footage_cache["records"]) != len(recs):
+            _footage_cache["reviewed"] += 1
+        try:
+            import footage_db as fdb
+            _footage_cache["mtime"] = os.path.getmtime(fdb.INDEX_PATH)
+        except OSError:
+            _footage_cache["mtime"] = None
+
+
+@app.route("/api/footage/review")
+def api_footage_review():
+    import footage_db as fdb
+    snap = _footage_snapshot()
+    q = (request.args.get("q") or "").strip().lower()
+    only_flagged = request.args.get("flagged") == "1"
+    page = max(1, request.args.get("page", 1, type=int))
+    per_page = min(50, max(1, request.args.get("per_page", 12, type=int)))
+    items = snap["records"]
+    if only_flagged:
+        items = [r for r in items if r["needs_review"]]
+    if q:
+        items = [
+            r for r in items
+            if q in " ".join([r["title"], r["description"], r["event"], r["id"],
+                              *r["fighter"], *r["action"]]).lower()
+        ]
+    total = len(items)
+    start = (page - 1) * per_page
+    return jsonify({
+        "items": items[start:start + per_page],
+        "total": total,
+        "pages": max(1, -(-total // per_page)),
+        "page": page,
+        "pending": len(snap["records"]),
+        "flagged": sum(1 for r in snap["records"] if r["needs_review"]),
+        "reviewed": snap["reviewed"],
+        "all": snap["total"],
+        "fighters": snap["fighters"],
+        "actions": list(fdb.STANDARD_ACTIONS),
+    })
+
+
+def _clean_list(value):
+    if isinstance(value, str):
+        value = value.split(",")
+    return [str(v).strip() for v in (value or []) if str(v).strip()]
+
+
+@app.route("/api/footage/<video_id>/review", methods=["POST"])
+@_serialized_footage_write
+def api_footage_mark(video_id):
+    """Mark a clip as checked. If the submitted tags differ from the stored
+    ones they are applied first (file moved, embedding recomputed)."""
+    import footage_db as fdb
+    data = request.get_json(silent=True) or {}
+    with _footage_cache_lock:
+        record = next((dict(r) for r in _footage_cache["records"] if r["id"] == video_id), None)
+    if record is None:
+        record = fdb.find_record(video_id)
+    if record is None:
+        return jsonify({"error": "clip not found"}), 404
+    fighter = _clean_list(data.get("fighter"))
+    action = [a.lower() for a in _clean_list(data.get("action"))]
+    event = str(data.get("event") or "").strip()
+    description = str(data.get("description") or "").strip()
+    changed = (
+        fighter != record.get("fighter", [])
+        or action != record.get("action", [])
+        or event != (record.get("event") or "")
+        or description != (record.get("description") or "")
+    )
+    try:
+        if changed:
+            ok = asyncio.run(fdb.relabel_video(
+                record["id"], fighter=fighter, action=action, event=event,
+                description=description, reviewed=True,
+            ))
+        else:
+            ok = fdb.mark_reviewed(record["id"], True)
+    except Exception as e:
+        logging.getLogger(__name__).exception("footage review failed for %s", video_id)
+        return jsonify({"error": str(e)}), 500
+    if not ok:
+        return jsonify({"error": "clip not found"}), 404
+    _footage_forget(record["id"])
+    return jsonify({"ok": True, "changed": changed})
+
+
+@app.route("/api/footage/<video_id>/trim", methods=["POST"])
+@_serialized_footage_write
+def api_footage_trim(video_id):
+    import footage_db as fdb
+    data = request.get_json(silent=True) or {}
+    try:
+        start = float(data.get("start"))
+        end = float(data.get("end"))
+    except (TypeError, ValueError):
+        return jsonify({"error": "start and end (seconds) are required"}), 400
+    record = fdb.find_record(video_id)
+    if record is None:
+        return jsonify({"error": "clip not found"}), 404
+    try:
+        duration = fdb.trim_video(record["id"], start, end)
+    except ValueError as e:
+        return jsonify({"error": str(e)}), 400
+    except Exception as e:
+        logging.getLogger(__name__).exception("footage trim failed for %s", video_id)
+        return jsonify({"error": str(e)}), 500
+    with _footage_cache_lock:
+        for r in _footage_cache["records"]:
+            if r["id"] == record["id"]:
+                r["duration"] = duration
+        try:
+            _footage_cache["mtime"] = os.path.getmtime(fdb.INDEX_PATH)
+        except OSError:
+            _footage_cache["mtime"] = None
+    return jsonify({"ok": True, "duration": duration})
+
+
+@app.route("/api/footage/<video_id>", methods=["DELETE"])
+@_serialized_footage_write
+def api_footage_delete(video_id):
+    import footage_db as fdb
+    record = fdb.find_record(video_id)
+    if record is None or not fdb.remove_video(record["id"]):
+        return jsonify({"error": "clip not found"}), 404
+    with _footage_cache_lock:
+        _footage_cache["records"] = [r for r in _footage_cache["records"] if r["id"] != record["id"]]
+        _footage_cache["total"] = max(0, _footage_cache["total"] - 1)
+        try:
+            _footage_cache["mtime"] = os.path.getmtime(fdb.INDEX_PATH)
+        except OSError:
+            _footage_cache["mtime"] = None
+    return jsonify({"ok": True})
+
+
+# ---------------------------------------------------------------------------
 # Routes: standalone Gemini TTS tool ("paste text → generate voice")
 # ---------------------------------------------------------------------------
 

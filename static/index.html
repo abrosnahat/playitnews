@@ -1556,6 +1556,68 @@
         padding: 0 8px;
       }
 
+      /* ── Main view tabs (Posts / Footage review) ─────────────── */
+      .main-tabs { display: flex; gap: 4px; padding: 4px; background: var(--surface-2); border: 1px solid var(--border); border-radius: 12px; flex-shrink: 0; }
+      .main-tab {
+        appearance: none; border: none; background: transparent; color: var(--text-dim);
+        font: inherit; font-weight: 600; font-size: 13px; padding: 7px 16px;
+        border-radius: 9px; cursor: pointer; white-space: nowrap;
+        transition: color 0.2s, background 0.2s;
+      }
+      .main-tab:hover { color: var(--text); }
+      .main-tab.active { color: #fff; background: var(--grad); box-shadow: 0 6px 16px -6px rgba(124, 92, 255, 0.7); }
+      .main-tab .tab-count {
+        margin-left: 6px; padding: 1px 7px; border-radius: 999px; font-size: 11px;
+        background: rgba(255, 255, 255, 0.14);
+      }
+
+      /* ── Footage review ──────────────────────────────────────── */
+      .fv-toolbar { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; }
+      .fv-toolbar input[type="search"] {
+        flex: 1; min-width: 200px; box-sizing: border-box; background: rgba(8, 8, 14, 0.6);
+        border: 1px solid var(--border); border-radius: 11px; padding: 10px 13px;
+        color: #fff; font: inherit; font-size: 14px;
+      }
+      .fv-toolbar input[type="search"]:focus { outline: none; border-color: var(--violet-2); }
+      .fv-toggle { display: inline-flex; align-items: center; gap: 7px; font-size: 13px; color: var(--text-dim); cursor: pointer; user-select: none; }
+      .fv-stats { font-size: 12px; color: var(--muted); }
+      .fcard {
+        display: grid; grid-template-columns: 220px 1fr; gap: 18px; padding: 16px;
+        background: var(--surface); border: 1px solid var(--border);
+        border-radius: var(--radius); backdrop-filter: blur(var(--glass-blur));
+      }
+      .fcard.busy { opacity: 0.55; pointer-events: none; }
+      .fvideo video { width: 100%; aspect-ratio: 9 / 16; object-fit: contain; background: #000; border-radius: var(--radius-sm); display: block; }
+      .fform { min-width: 0; display: flex; flex-direction: column; gap: 12px; }
+      .ftitle { font-size: 15px; font-weight: 700; line-height: 1.35; word-break: break-word; }
+      .fmeta { font-size: 11.5px; color: var(--muted); margin-top: 3px; font-weight: 500; }
+      .fwarn { font-size: 12px; color: var(--yellow); background: rgba(255, 176, 46, 0.1); border: 1px solid rgba(255, 176, 46, 0.3); border-radius: 9px; padding: 7px 10px; }
+      .fform .field { margin-bottom: 0; }
+      .tags-box {
+        display: flex; flex-wrap: wrap; gap: 6px; align-items: center; padding: 6px 8px;
+        background: rgba(8, 8, 14, 0.6); border: 1px solid var(--border); border-radius: 11px;
+      }
+      .tags-box:focus-within { border-color: var(--violet-2); }
+      .tags-box input { flex: 1; min-width: 120px; background: transparent; border: none; outline: none; color: #fff; font: inherit; font-size: 14px; padding: 5px 4px; }
+      .tag-chip { display: inline-flex; align-items: center; gap: 6px; background: var(--grad-soft); border: 1px solid var(--border-strong); border-radius: 999px; padding: 3px 6px 3px 11px; font-size: 13px; }
+      .tag-chip button { appearance: none; border: none; background: transparent; color: var(--text-dim); cursor: pointer; font-size: 15px; line-height: 1; padding: 0 3px; }
+      .tag-chip button:hover { color: var(--red); }
+      .fform .field textarea { min-height: 64px; }
+      .fv-actions { display: flex; gap: 10px; flex-wrap: wrap; margin-top: auto; }
+      .ftrim { display: flex; flex-direction: column; gap: 8px; margin-top: 10px; }
+      .fmissing {
+        aspect-ratio: 9 / 16; display: grid; place-items: center; text-align: center; padding: 14px;
+        font-size: 12.5px; color: var(--yellow); background: rgba(255, 176, 46, 0.08);
+        border: 1px dashed rgba(255, 176, 46, 0.4); border-radius: var(--radius-sm);
+      }
+      .ftrim-row { display: flex; gap: 6px; }
+      .ftrim-row input {
+        flex: 1; min-width: 0; box-sizing: border-box; background: rgba(8, 8, 14, 0.6);
+        border: 1px solid var(--border); border-radius: 9px; padding: 7px 9px; color: #fff; font: inherit; font-size: 13px;
+      }
+      .ftrim-row input:focus { outline: none; border-color: var(--violet-2); }
+      @media (max-width: 680px) { .fcard { grid-template-columns: 1fr; } .fvideo video { max-height: 60vh; } }
+
       /* ── Mobile ──────────────────────────────────────────────── */
       @media (max-width: 680px) {
         .header {
@@ -1720,8 +1782,12 @@
 
     <!-- Header -->
     <header class="header">
+      <nav class="main-tabs" id="mainTabs">
+        <button class="main-tab active" id="tabPosts" onclick="switchView('posts')">Posts</button>
+        <button class="main-tab" id="tabFootage" onclick="switchView('footage')">Footage review<span class="tab-count" id="footageTabCount" style="display:none"></span></button>
+      </nav>
       <nav class="project-tabs" id="projectTabs" style="display:none"></nav>
-      <div class="header-right">
+      <div class="header-right" id="postsHeaderRight">
         <span class="count-badge" id="countBadge">0 posts</span>
         <button class="icon-btn" id="ttsBtn" title="Text-to-speech (Gemini TTS)" onclick="openTtsModal()">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 1a3 3 0 0 0-3 3v8a3 3 0 0 0 6 0V4a3 3 0 0 0-3-3Z"/><path d="M19 10v2a7 7 0 0 1-14 0v-2"/><path d="M12 19v4"/><path d="M8 23h8"/></svg>
@@ -1750,6 +1816,24 @@
       </div>
     </div>
     <div class="pagination" id="pagination" style="display: none"></div>
+
+    <!-- Footage review -->
+    <div class="feed" id="footageView" style="display: none">
+      <div class="feed-inner">
+        <div class="fv-toolbar">
+          <input type="search" id="fvSearch" placeholder="Search by title, fighter, event, id…" oninput="fvSearchInput()" />
+          <label class="fv-toggle"><input type="checkbox" id="fvFlagged" onchange="fvSetFlagged(this.checked)" /> Only suspicious</label>
+          <button class="icon-btn" title="Refresh" onclick="loadFootage(true)">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 12a9 9 0 0 1 9-9 9.75 9.75 0 0 1 6.74 2.74L21 8"/><path d="M21 3v5h-5"/><path d="M21 12a9 9 0 0 1-9 9 9.75 9.75 0 0 1-6.74-2.74L3 16"/><path d="M8 16H3v5"/></svg>
+          </button>
+        </div>
+        <div class="fv-stats" id="fvStats"></div>
+        <div id="fvList" style="display:flex;flex-direction:column;gap:18px"></div>
+        <div class="pagination" id="fvPagination" style="display: none"></div>
+      </div>
+    </div>
+    <datalist id="fvFighters"></datalist>
+    <datalist id="fvActions"></datalist>
 
     <!-- Toasts -->
     <div class="toast-wrap" id="toastWrap"></div>
@@ -1881,6 +1965,7 @@
 
       function renderPagination() {
         const el = document.getElementById("pagination");
+        if (currentView !== "posts") return;
         if (totalPages <= 1) {
           el.style.display = "none";
           return;
@@ -1934,6 +2019,7 @@
       function renderProjectTabs() {
         const nav = document.getElementById("projectTabs");
         if (!nav) return;
+        if (currentView !== "posts") return;
         // Only show tabs when more than one project is configured.
         if (PROJECTS.length < 2) {
           nav.style.display = "none";
@@ -3641,6 +3727,264 @@
           submitBtn.disabled = false;
           submitBtn.textContent = "Generate voice";
         }
+      }
+
+      // ─── Footage review ────────────────────────────────────────────────────────
+      let currentView = "posts";
+      const FV = { page: 1, q: "", flagged: false, timer: null };
+      const FV_PER_PAGE = 12;
+
+      function escA(s) {
+        return String(s == null ? "" : s)
+          .replace(/&/g, "&amp;").replace(/"/g, "&quot;")
+          .replace(/</g, "&lt;").replace(/>/g, "&gt;");
+      }
+
+      function switchView(view) {
+        currentView = view;
+        const isPosts = view === "posts";
+        document.getElementById("tabPosts").classList.toggle("active", isPosts);
+        document.getElementById("tabFootage").classList.toggle("active", !isPosts);
+        document.getElementById("feed").style.display = isPosts ? "" : "none";
+        document.getElementById("postsHeaderRight").style.display = isPosts ? "" : "none";
+        document.getElementById("footageView").style.display = isPosts ? "none" : "";
+        if (isPosts) {
+          renderProjectTabs();
+          renderPagination();
+        } else {
+          document.getElementById("projectTabs").style.display = "none";
+          document.getElementById("pagination").style.display = "none";
+          loadFootage();
+        }
+      }
+
+      async function loadFootage(spin, statsOnly) {
+        const params = new URLSearchParams({
+          page: FV.page, per_page: FV_PER_PAGE, q: FV.q, flagged: FV.flagged ? "1" : "0",
+        });
+        try {
+          const res = await fetch(`/api/footage/review?${params}`);
+          if (!res.ok) throw new Error(`HTTP ${res.status}`);
+          const data = await res.json();
+          if (statsOnly) return fvUpdateStats(data);
+          if (data.page > data.pages) { FV.page = data.pages; return loadFootage(); }
+          renderFootage(data);
+        } catch (e) {
+          console.error("loadFootage error:", e);
+          toast(`Failed to load footage: ${e.message}`, "error");
+        }
+      }
+
+      function fvTagsInput(name, values, listId, placeholder) {
+        const chips = (values || []).map(fvChipHtml).join("");
+        return `<div class="tags-box" data-tags="${name}">${chips}<input type="text" list="${listId}" placeholder="${placeholder}" onkeydown="fvTagKey(event,this)" onchange="fvTagCommit(this)" onblur="fvTagCommit(this)" /></div>`;
+      }
+      function fvChipHtml(v) {
+        return `<span class="tag-chip" data-v="${escA(v)}">${esc(v)}<button type="button" title="Remove" onclick="this.parentNode.remove()">×</button></span>`;
+      }
+      function fvTagCommit(input) {
+        const box = input.parentNode;
+        const have = new Set([...box.querySelectorAll(".tag-chip")].map((c) => c.dataset.v.toLowerCase()));
+        for (const part of input.value.split(",")) {
+          const v = part.trim();
+          if (v && !have.has(v.toLowerCase())) {
+            input.insertAdjacentHTML("beforebegin", fvChipHtml(v));
+            have.add(v.toLowerCase());
+          }
+        }
+        input.value = "";
+      }
+      function fvTagKey(e, input) {
+        if (e.key === "Enter" || e.key === ",") {
+          e.preventDefault();
+          fvTagCommit(input);
+        } else if (e.key === "Backspace" && !input.value) {
+          const last = input.parentNode.querySelectorAll(".tag-chip");
+          if (last.length) last[last.length - 1].remove();
+        }
+      }
+      function fvGetTags(card, name) {
+        const box = card.querySelector(`[data-tags="${name}"]`);
+        fvTagCommit(box.querySelector("input"));
+        return [...box.querySelectorAll(".tag-chip")].map((c) => c.dataset.v);
+      }
+
+      function fvCardHtml(r) {
+        const warn = (r.needs_review || []).length
+          ? `<div class="fwarn">⚠ ${esc(r.needs_review.join("; "))}</div>` : "";
+        const meta = [r.id, r.upload_date, r.duration ? `${Math.round(r.duration)}s` : "", r.file]
+          .filter(Boolean).map(esc).join(" · ");
+        return `<div class="fcard" data-id="${escA(r.id)}">
+          <div class="fvideo">${r.missing
+            ? `<div class="fmissing">Video file is missing on disk.<br>Delete this entry or re-download the clip.</div>`
+            : `<video src="/api/media?path=${enc(r.media_path)}" controls preload="metadata" muted loop playsinline onloadedmetadata="fvVideoReady(this)" onerror="fvVideoError(this)"></video>
+            <div class="ftrim">
+              <div class="ftrim-row">
+                <input type="number" min="0" step="0.1" data-f="trim-start" placeholder="Start, s" />
+                <button class="btn btn-outline btn-sm" type="button" title="Set start to current playback position" onclick="fvSetTrim(this,'start')">⇤ Here</button>
+              </div>
+              <div class="ftrim-row">
+                <input type="number" min="0" step="0.1" data-f="trim-end" placeholder="End, s" />
+                <button class="btn btn-outline btn-sm" type="button" title="Set end to current playback position" onclick="fvSetTrim(this,'end')">Here ⇥</button>
+              </div>
+              <button class="btn btn-outline" type="button" onclick="fvTrim(this)">✂ Trim clip</button>
+            </div>`}
+          </div>
+          <div class="fform">
+            <div><div class="ftitle">${esc(r.title) || "(no title)"}</div><div class="fmeta">${meta}</div></div>
+            ${warn}
+            <div class="field"><label>Fighters</label>${fvTagsInput("fighter", r.fighter, "fvFighters", "Add fighter (Enter)")}</div>
+            <div class="field"><label>Actions</label>${fvTagsInput("action", r.action, "fvActions", "Add action (Enter)")}</div>
+            <div class="field"><label>Event</label><input type="text" data-f="event" value="${escA(r.event)}" placeholder="e.g. UFC 324" /></div>
+            <div class="field"><label>Description</label><textarea data-f="description">${esc(r.description)}</textarea></div>
+            <div class="fv-actions">
+              <button class="btn btn-success" onclick="fvSave(this)">${ICON.check} Save &amp; mark checked</button>
+              <button class="btn btn-danger" onclick="fvDelete(this)">Delete clip</button>
+            </div>
+          </div>
+        </div>`;
+      }
+
+      function fvUpdateStats(data) {
+        document.getElementById("fvStats").textContent =
+          `${data.pending} unchecked (${data.flagged} suspicious) · ${data.reviewed} checked · ${data.all} total` +
+          (data.total !== data.pending ? ` · ${data.total} match filter` : "");
+        const badge = document.getElementById("footageTabCount");
+        badge.textContent = data.pending;
+        badge.style.display = data.pending ? "" : "none";
+      }
+
+      function renderFootage(data) {
+        const list = document.getElementById("fvList");
+        document.getElementById("fvFighters").innerHTML = data.fighters.map((f) => `<option value="${escA(f)}">`).join("");
+        document.getElementById("fvActions").innerHTML = data.actions.map((a) => `<option value="${escA(a)}">`).join("");
+        fvUpdateStats(data);
+        list.innerHTML = data.items.length
+          ? data.items.map(fvCardHtml).join("")
+          : `<div class="empty-state"><div class="empty-icon">${ICON.check}</div><div class="empty-title">Nothing to review</div><div>All matching clips are checked.</div></div>`;
+        document.getElementById("footageView").scrollTop = 0;
+        fvRenderPagination(data);
+      }
+
+      function fvRenderPagination(data) {
+        const el = document.getElementById("fvPagination");
+        if (data.pages <= 1) { el.style.display = "none"; return; }
+        el.style.display = "flex";
+        const p = data.page, t = data.pages;
+        el.innerHTML =
+          `<button class="pg-btn" onclick="fvGoPage(${p - 1})" ${p === 1 ? "disabled" : ""}>‹</button>` +
+          `<span class="pg-info">${p} / ${t}</span>` +
+          `<button class="pg-btn" onclick="fvGoPage(${p + 1})" ${p === t ? "disabled" : ""}>›</button>`;
+      }
+      function fvGoPage(n) { FV.page = n; loadFootage(); }
+      function fvSetFlagged(v) { FV.flagged = v; FV.page = 1; loadFootage(); }
+      function fvSearchInput() {
+        clearTimeout(FV.timer);
+        FV.timer = setTimeout(() => {
+          FV.q = document.getElementById("fvSearch").value.trim();
+          FV.page = 1;
+          loadFootage();
+        }, 300);
+      }
+
+      async function fvSave(btn) {
+        const card = btn.closest(".fcard");
+        const id = card.dataset.id;
+        const payload = {
+          fighter: fvGetTags(card, "fighter"),
+          action: fvGetTags(card, "action"),
+          event: card.querySelector('[data-f="event"]').value,
+          description: card.querySelector('[data-f="description"]').value,
+        };
+        card.classList.add("busy");
+        try {
+          const res = await fetch(`/api/footage/${encodeURIComponent(id)}/review`, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify(payload),
+          });
+          const data = await res.json().catch(() => ({}));
+          if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`);
+          toast(data.changed ? "Tags updated and clip marked as checked" : "Clip marked as checked", "success", 2500);
+          fvAfterRemove(card);
+        } catch (e) {
+          card.classList.remove("busy");
+          toast(`Failed: ${e.message}`, "error");
+        }
+      }
+
+      function fvVideoError(video) {
+        const box = video.closest(".fvideo");
+        box.innerHTML = `<div class="fmissing">Could not load the video.<br>The file may be missing or corrupted.</div>`;
+      }
+
+      function fvVideoReady(video) {
+        const card = video.closest(".fcard");
+        const s = card.querySelector('[data-f="trim-start"]');
+        const e = card.querySelector('[data-f="trim-end"]');
+        if (!s.value) s.value = "0";
+        if (!e.value && isFinite(video.duration)) e.value = video.duration.toFixed(1);
+      }
+
+      function fvSetTrim(btn, which) {
+        const card = btn.closest(".fcard");
+        const t = card.querySelector("video").currentTime.toFixed(1);
+        card.querySelector(`[data-f="trim-${which}"]`).value = t;
+      }
+
+      async function fvTrim(btn) {
+        const card = btn.closest(".fcard");
+        const video = card.querySelector("video");
+        const start = parseFloat(card.querySelector('[data-f="trim-start"]').value);
+        const end = parseFloat(card.querySelector('[data-f="trim-end"]').value);
+        if (!isFinite(start) || !isFinite(end) || end - start < 0.5) {
+          toast("Set a valid start/end (at least 0.5s apart)", "error");
+          return;
+        }
+        if (!confirm(`Trim this clip to ${start}s – ${end}s? The original file will be overwritten.`)) return;
+        card.classList.add("busy");
+        try {
+          const res = await fetch(`/api/footage/${encodeURIComponent(card.dataset.id)}/trim`, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ start, end }),
+          });
+          const data = await res.json().catch(() => ({}));
+          if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`);
+          toast(`Clip trimmed to ${data.duration}s`, "success", 2500);
+          // Reload the (now shorter) file and reset the trim fields
+          card.querySelector('[data-f="trim-start"]').value = "";
+          card.querySelector('[data-f="trim-end"]').value = "";
+          const base = video.getAttribute("src").split("&_=")[0];
+          video.src = `${base}&_=${Date.now()}`;
+          video.load();
+        } catch (e) {
+          toast(`Trim failed: ${e.message}`, "error");
+        } finally {
+          card.classList.remove("busy");
+        }
+      }
+
+      async function fvDelete(btn) {
+        const card = btn.closest(".fcard");
+        if (!confirm("Delete this clip from the footage database (file + index entry)?")) return;
+        card.classList.add("busy");
+        try {
+          const res = await fetch(`/api/footage/${encodeURIComponent(card.dataset.id)}`, { method: "DELETE" });
+          const data = await res.json().catch(() => ({}));
+          if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`);
+          toast("Clip deleted", "success", 2500);
+          fvAfterRemove(card);
+        } catch (e) {
+          card.classList.remove("busy");
+          toast(`Failed: ${e.message}`, "error");
+        }
+      }
+
+      function fvAfterRemove(card) {
+        card.remove();
+        if (document.querySelector("#fvList .fcard")) loadFootage(false, true);
+        else loadFootage();
       }
 
       // ─── Init ──────────────────────────────────────────────────────────────────

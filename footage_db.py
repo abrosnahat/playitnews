@@ -48,6 +48,7 @@ import re
 import shutil
 import subprocess
 import sys
+import threading
 import time
 
 import aiohttp
@@ -139,10 +140,21 @@ def slugify(text: str) -> str:
 def load_index() -> list[dict]:
     try:
         with open(INDEX_PATH, "r", encoding="utf-8") as fh:
-            data = json.load(fh)
-        return data if isinstance(data, list) else []
-    except (FileNotFoundError, json.JSONDecodeError):
+            raw = fh.read()
+    except FileNotFoundError:
         return []
+    try:
+        data = json.loads(raw)
+    except json.JSONDecodeError as exc:
+        # Хвост-мусор после валидного списка (прерванная/наложившаяся запись) —
+        # берём валидный префикс, а не считаем индекс пустым (иначе следующая
+        # запись затрёт всю базу).
+        try:
+            data, _ = json.JSONDecoder().raw_decode(raw)
+            logger.warning("index.json has trailing garbage (%s) — using the valid prefix", exc)
+        except json.JSONDecodeError:
+            return []
+    return data if isinstance(data, list) else []
 
 
 def save_index(index: list[dict]) -> None:
@@ -151,7 +163,7 @@ def save_index(index: list[dict]) -> None:
     # и фоновая автоподкачка бота (main.py, отдельный процесс) писали в один
     # и тот же index.json.tmp и могли удалить/перезаписать файл друг друга
     # между open() и os.replace() (гонка → FileNotFoundError/WinError 2).
-    tmp = f"{INDEX_PATH}.{os.getpid()}.tmp"
+    tmp = f"{INDEX_PATH}.{os.getpid()}.{threading.get_ident()}.tmp"
     with open(tmp, "w", encoding="utf-8") as fh:
         json.dump(index, fh, ensure_ascii=False)
     # Windows: os.replace падает с WinError 5, если index.json в этот момент
@@ -1283,6 +1295,50 @@ def _move_record_file(record: dict) -> None:
     record["file"] = new_rel
 
 
+def trim_video(video_id: str, start: float, end: float) -> float:
+    """Cut a clip to [start, end] seconds in place (re-encoded for frame-accurate
+    cuts), refresh its duration in index.json / sidecar and return the new
+    duration. Raises ValueError for bad input / unknown clip, RuntimeError if
+    ffmpeg fails (the original file is left untouched in that case)."""
+    index = load_index()
+    record = _locate(index, video_id)
+    if record is None:
+        raise ValueError("clip not found")
+    path = clip_abspath(record)
+    if not os.path.exists(path):
+        raise ValueError("video file is missing on disk")
+    total = _probe_duration(path)
+    start = max(0.0, float(start))
+    end = min(float(end), total) if total else float(end)
+    if end - start < 0.5:
+        raise ValueError("trimmed clip must be at least 0.5s long")
+
+    tmp = os.path.splitext(path)[0] + ".trim.mp4"
+    try:
+        proc = subprocess.run(
+            ["ffmpeg", "-y", "-hide_banner", "-loglevel", "error",
+             "-i", path, "-ss", f"{start:.3f}", "-t", f"{end - start:.3f}",
+             "-c:v", "libx264", "-preset", "fast", "-crf", "18",
+             "-c:a", "aac", "-movflags", "+faststart", tmp],
+            capture_output=True, text=True, timeout=300,
+        )
+        if proc.returncode != 0 or not os.path.exists(tmp) or os.path.getsize(tmp) == 0:
+            raise RuntimeError(f"ffmpeg failed: {(proc.stderr or '').strip()[-300:]}")
+        os.replace(tmp, path)
+    finally:
+        if os.path.exists(tmp):
+            try:
+                os.remove(tmp)
+            except OSError:
+                pass
+
+    record["duration"] = round(_probe_duration(path) or (end - start), 1)
+    _write_sidecar(record)
+    save_index(index)
+    logger.info("Trimmed %s to %.2f–%.2fs (%.1fs)", record["id"], start, end, record["duration"])
+    return record["duration"]
+
+
 async def relabel_video(
     video_id: str,
     fighter: list[str] | None = None,
@@ -1292,6 +1348,7 @@ async def relabel_video(
     clear_fighter: bool = False,
     clear_action: bool = False,
     clear_description: bool = False,
+    reviewed: bool | None = None,
 ) -> bool:
     """Manually overwrite a clip's tags (when a human already knows the
     correct fighter/action/event) — moves the file to the right category
@@ -1323,6 +1380,8 @@ async def relabel_video(
         record["description"] = description.strip()
     # Ручная правка = запись проверена человеком
     record.pop("needs_review", None)
+    if reviewed is not None:
+        record["reviewed"] = reviewed
 
     embs = await embed_texts([_embed_text_for(record)], task_type="RETRIEVAL_DOCUMENT")
     record["embedding"] = embs[0] if embs else record.get("embedding", [])
@@ -1336,6 +1395,23 @@ async def relabel_video(
         "Relabeled %s → fighters=%s actions=%s event=%r (%s)",
         record["id"], record.get("fighter"), record.get("action"), record.get("event"), record["file"],
     )
+    return True
+
+
+def mark_reviewed(video_id: str, reviewed: bool = True) -> bool:
+    """Flag a clip as checked by a human (tags confirmed as correct) without
+    touching its tags/embedding. Reviewed clips are hidden from the dashboard's
+    footage-review tab and skipped by ``reindex_all``."""
+    index = load_index()
+    record = _locate(index, video_id)
+    if record is None:
+        logger.warning("mark_reviewed: no record found for %r", video_id)
+        return False
+    record["reviewed"] = reviewed
+    if reviewed:
+        record.pop("needs_review", None)
+    _write_sidecar(record)
+    save_index(index)
     return True
 
 
@@ -1443,7 +1519,8 @@ async def reindex_all(
     async with _CrossProcessLock(_LOCK_PATH):
         index = load_index()
         roster = _Roster(index)
-        candidates = index
+        # Клипы, проверенные человеком, не перетегируем — иначе потеряем ручные правки
+        candidates = [r for r in index if not r.get("reviewed")]
         if only_review:
             candidates = [r for r in candidates if r.get("needs_review")]
         if only_fighter:
