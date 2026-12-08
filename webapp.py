@@ -2182,6 +2182,14 @@ def api_publish_status(post_id: int):
     return jsonify({"running": running, "logs": logs})
 
 
+RU_VIDEO_PROMO = "Бесплатный VPN - @vpn1probot в ТГ"
+
+
+def _with_ru_promo(description: str) -> str:
+    """Prepend the VPN promo line to a RU video description."""
+    return f"{RU_VIDEO_PROMO}\n\n{description}"
+
+
 async def _do_publish_social(post_id: int, platform: str, post: dict, progress_cb=None) -> str:
     def progress(msg: str, type_: str = "progress"):
         if progress_cb:
@@ -2201,13 +2209,14 @@ async def _do_publish_social(post_id: int, platform: str, post: dict, progress_c
             raw = raw.rstrip() + "\n\n" + ht
         return raw.rstrip() + "\n\nMore news in the telegram channel, link in the bio"
 
-    def _caption_ru() -> str:
+    def _caption_ru(video: bool = True) -> str:
         raw = _clean_text(post.get("ru_post_text") or post.get("post_text", ""))
         src = post.get("ru_post_text") or post.get("post_text", "")
         ht = " ".join(re.findall(r'#\w+', re.sub(r'<[^>]+>', '', src)))
         if ht and ht not in raw:
             raw = raw.rstrip() + "\n\n" + ht
-        return raw.rstrip() + "\n\nБольше новостей в telegram-канале, ссылка в био"
+        caption = raw.rstrip() + "\n\nБольше новостей в telegram-канале, ссылка в био"
+        return _with_ru_promo(caption) if video else caption
 
     def _tags(key: str = "post_text") -> list[str]:
         src = re.sub(r'<[^>]+>', '', post.get(key) or post.get("post_text", ""))
@@ -2306,7 +2315,7 @@ async def _do_publish_social(post_id: int, platform: str, post: dict, progress_c
         progress(f"Uploading {len(slides)}-slide carousel to Instagram RU…")
         _cr = _creds("instagram-ru")
         media_id = await instagram_carousel_publisher.publish_carousel(
-            image_paths=slides, caption=_caption_ru(),
+            image_paths=slides, caption=_caption_ru(video=False),
             user_id=(_cr.get("user_id") or INSTAGRAM_USER_ID_RU),
             access_token=(_cr.get("token") or INSTAGRAM_ACCESS_TOKEN_RU),
         )
@@ -2339,9 +2348,9 @@ async def _do_publish_social(post_id: int, platform: str, post: dict, progress_c
         progress("Generating thumbnail…")
         yt_thumb = await _make_thumb(ru_path, lang="ru")
         progress("Uploading Short to YouTube RU…")
-        desc = _clean_text(
+        desc = _with_ru_promo(_clean_text(
             post.get("ru_post_text") or post.get("post_text", "")
-        ).rstrip() + "\n\nБольше новостей в telegram-канале, ссылка в био"
+        ).rstrip() + "\n\nБольше новостей в telegram-канале, ссылка в био")
         _cr = _creds("youtube-ru")
         video_id = await youtube_publisher.upload_short(
             video_path=ru_path, title=yt_title, description=desc, tags=_tags("ru_post_text"),
@@ -2353,16 +2362,21 @@ async def _do_publish_social(post_id: int, platform: str, post: dict, progress_c
     elif platform == "vk":
         if not ru_path or not os.path.exists(ru_path):
             raise ValueError("RU video not found — generate video first.")
+        # VK gets the banner-free render (older videos have no twin and no banner)
+        vk_path = video_generator.nobanner_path(ru_path)
+        if not os.path.exists(vk_path):
+            logger.warning("VK #%d: no banner-free twin for %s — uploading the main file", post_id, ru_path)
+            vk_path = ru_path
         vk_title = (post.get("article_title") or f"Gaming news #{post_id}")[:128]
         progress("Generating thumbnail…")
         vk_thumb = await _make_thumb(ru_path, lang="ru")
         progress("Uploading video to VK…")
-        vk_desc = _clean_text(
+        vk_desc = _with_ru_promo(_clean_text(
             post.get("ru_post_text") or post.get("post_text", "")
-        ).rstrip() + "\n\nБольше новостей в telegram-канале, ссылка в био"
+        ).rstrip() + "\n\nБольше новостей в telegram-канале, ссылка в био")
         _cr = _creds("vk")
         vk_url = await vk_publisher.upload_video(
-            video_path=ru_path, title=vk_title, description=vk_desc,
+            video_path=vk_path, title=vk_title, description=vk_desc,
             cover_image_path=vk_thumb,
             access_token=(_cr.get("token") or None), group_id=(_cr.get("group") or None),
         )
@@ -2464,10 +2478,14 @@ async def _do_publish_social(post_id: int, platform: str, post: dict, progress_c
                 )
             _cr_vk = _creds("vk")
             if _cr_vk.get("token"):
+                _vk_path = video_generator.nobanner_path(ru_path)
+                if not os.path.exists(_vk_path):
+                    logger.warning("VK #%d: no banner-free twin for %s — uploading the main file", post_id, ru_path)
+                    _vk_path = ru_path
                 progress("Starting VK upload…")
                 tasks["VK"] = asyncio.create_task(
                     vk_publisher.upload_video(
-                        video_path=ru_path, title=ru_title, description=_caption_ru(),
+                        video_path=_vk_path, title=ru_title, description=_caption_ru(),
                         cover_image_path=ru_thumb,
                         access_token=_cr_vk.get("token"), group_id=(_cr_vk.get("group") or None),
                     )

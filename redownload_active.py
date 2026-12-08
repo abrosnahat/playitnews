@@ -116,7 +116,7 @@ async def _redownload_one(
     for col_attr in ("generated_video_path", "generated_video_path_ru"):
         gv = post.get(col_attr)
         if gv:
-            _delete([gv], dry)
+            _delete([gv, os.path.splitext(gv)[0] + "_nobanner.mp4"], dry)
     if deleted_imgs or deleted_vids:
         logger.info("  cleaned: %d image(s), %d video(s)", deleted_imgs, deleted_vids)
 

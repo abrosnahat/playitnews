@@ -56,6 +56,23 @@ VID_W = 1080
 VID_H = 1920
 VID_FPS = 30
 
+# Рекламный баннер на русскоязычных видео (ProRes 4444 с альфой, уже масштабирован
+# под 90% ширины кадра: 972x170, 30 fps). Не показывается первые/последние
+# BANNER_MARGIN_SEC секунд. Стоит над зоной субтитров и выше нижнего UI
+# Reels/Shorts (подпись, кнопки), по центру по горизонтали.
+BANNER_RU_PATH   = os.path.join(
+    os.path.dirname(os.path.abspath(__file__)), "assets", "banner_ru.mov",
+)
+BANNER_W          = int(VID_W * 0.9)
+BANNER_H          = 170
+BANNER_Y          = 1280
+BANNER_MARGIN_SEC = 3.0
+
+
+def nobanner_path(video_path: str) -> str:
+    """Path of the banner-free twin saved next to a bannered video."""
+    return os.path.splitext(video_path)[0] + "_nobanner.mp4"
+
 TTS_VOICE    = "en-US-AndrewMultilingualNeural"  # English — warm, authentic
 TTS_VOICE_RU = "ru-RU-DmitryNeural"              # Russian — Microsoft Neural TTS
 TTS_RATE     = "+15%"   # EN: 15% faster → targets 18–25s video length for max retention
@@ -688,6 +705,38 @@ async def _burn_subtitles_pillow(
             "-b:a", "192k",
             "-movflags", "+faststart",
             "-shortest",
+            output_mp4,
+        ],
+        timeout=300,
+    )
+    return ok
+
+
+async def _overlay_banner(src_mp4: str, output_mp4: str) -> bool:
+    """Overlay the looping RU promo banner on *src_mp4*, skipping the first and
+    last BANNER_MARGIN_SEC seconds. Audio is copied untouched."""
+    dur = _get_audio_duration(src_mp4)
+    start = BANNER_MARGIN_SEC
+    end = dur - BANNER_MARGIN_SEC
+    if end - start < 1.0:
+        logger.info("Video too short (%.1fs) for banner — skipping", dur)
+        return False
+
+    ok = await _run_async(
+        [
+            "ffmpeg", "-y",
+            "-i", src_mp4,
+            "-stream_loop", "-1", "-i", BANNER_RU_PATH,
+            "-filter_complex",
+            f"[1:v]setpts=PTS-STARTPTS+{start:.3f}/TB[bn];"
+            f"[0:v][bn]overlay=x=(W-w)/2:y={BANNER_Y}:shortest=1:"
+            f"enable='between(t,{start:.3f},{end:.3f})',format=yuv420p[v]",
+            "-map", "[v]",
+            "-map", "0:a",
+            *_video_encoder_args(crf=20),
+            "-pix_fmt", "yuv420p",
+            "-c:a", "copy",
+            "-movflags", "+faststart",
             output_mp4,
         ],
         timeout=300,
@@ -2904,6 +2953,7 @@ async def _assemble_video(
     n_article_clips: int = 0,
     clip_durations: list[float] | None = None,
     hook_text: str | None = None,
+    banner: bool = False,
 ) -> bool:
     """
     Assemble portrait video:
@@ -2911,6 +2961,7 @@ async def _assemble_video(
       2. Concat segments
       3. Overlay TTS audio
       4. Burn subtitles
+      5. Overlay promo banner (banner=True, RU videos only)
     Final file written to output_path.
     """
     audio_dur = _get_audio_duration(audio_path)
@@ -3063,6 +3114,20 @@ async def _assemble_video(
     if not subs_ok:
         logger.warning("Subtitle burn failed — sending video without subtitles")
         shutil.copy2(mixed_mp4, final_mp4)
+
+    # ── Step 5: promo banner (RU only) ────────────────────────────────────
+    # The banner-free render is kept next to the output (see nobanner_path) for
+    # platforms where the banner must not appear (VK).
+    if banner and os.path.exists(BANNER_RU_PATH):
+        banner_mp4 = os.path.join(workdir, "final_banner.mp4")
+        if await _overlay_banner(final_mp4, banner_mp4) and os.path.exists(banner_mp4):
+            shutil.copy2(final_mp4, nobanner_path(output_path))
+            final_mp4 = banner_mp4
+            logger.info("Promo banner added")
+        else:
+            logger.warning("Banner overlay failed — continuing without banner")
+    elif banner:
+        logger.warning("Banner file not found: %s", BANNER_RU_PATH)
 
     shutil.copy2(final_mp4, output_path)
     return os.path.exists(output_path)
@@ -3511,6 +3576,7 @@ async def create_short_video(
             n_article_clips=n_article_clips,
             clip_durations=fdb_durations,
             hook_text=hook_text,
+            banner=(lang == "ru"),
         )
         return output_path if ok else None
 
