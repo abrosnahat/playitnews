@@ -282,9 +282,11 @@ CTA_PHRASE_RU = "Полный трейлер в нашем Telegram канале
 HOOK_CARD_SEC = float(os.getenv("HOOK_CARD_SEC", "1.8"))
 _HOOK_FADE_SEC = 0.3
 
+MAX_SEGMENT_SEC = 4.0   # hard cap on any single shot / cut clip, in seconds
+
 # Max length of a single shot when footage comes from the local footage DB.
 # Scenes longer than this are split across the scene's alternate clips.
-_FOOTAGE_MAX_SHOT = float(os.getenv("FOOTAGE_MAX_SHOT_SEC", "3.0"))
+_FOOTAGE_MAX_SHOT = min(float(os.getenv("FOOTAGE_MAX_SHOT_SEC", "3.0")), MAX_SEGMENT_SEC)
 
 
 # yt-dlp cookie arguments — passes browser cookies to bypass YouTube bot check.
@@ -2654,7 +2656,8 @@ def _cut_clips_from_video(
     clip_name_prefix: str = "clip",
 ) -> list[str]:
     """
-    Cut n_clips 5–7 second segments from video_path, skipping the opening and
+    Cut n_clips 3–4 second segments (never longer than MAX_SEGMENT_SEC) from
+    video_path, skipping the opening and
     the final _OUTRO_SKIP seconds (typical outro/end-card territory).
 
     With scene analysis enabled, start positions are chosen GLOBALLY: candidate
@@ -2665,13 +2668,8 @@ def _cut_clips_from_video(
     fixed time bucket. Without scene scores it falls back to even random
     buckets. Each clip is stream-copied (no re-encode) for speed.
 
-    Why 5–7 s (not 3–4 s):
-      `_make_video_segment` uses `-stream_loop -1 -t seg_dur`. If seg_dur is
-      bigger than the source clip, ffmpeg loops the clip *inside* the segment
-      — the loop boundary looks like a visible freeze/jump on screen.
-      RU TTS is longer than EN, so seg_dur (≈ audio_dur / n_media) on RU can
-      exceed 3–4 s. Cutting clips with headroom means `-t` just trims and we
-      never hit a loop seam.
+    Clips never overlap, so no footage is repeated; `_assemble_video` caps every
+    shot at MAX_SEGMENT_SEC and continues a source from where it stopped.
     """
     clips_dir = os.path.join(workdir, "yt_clips")
     os.makedirs(clips_dir, exist_ok=True)
@@ -2679,7 +2677,7 @@ def _cut_clips_from_video(
     duration = _get_audio_duration(video_path)  # ffprobe works on video too
     usable_end = max(0.0, duration - _OUTRO_SKIP)
     available = max(0.0, usable_end - intro_skip)
-    if available < 7.0:
+    if available < MAX_SEGMENT_SEC * 2:
         # Video too short after intro skip — start from the very beginning
         intro_skip = 0.0
         available = max(0.0, usable_end)
@@ -2701,8 +2699,8 @@ def _cut_clips_from_video(
     result: list[str] = []
     bucket_size = available / n_clips
     text_penalty_on = _SMART_CLIPS and _TEXT_PENALTY > 0.0
-    nominal_dur = 6.0                       # window length used for ranking
-    cut_max = 7.0                           # longest clip we may cut
+    nominal_dur = 3.5                       # window length used for ranking
+    cut_max = MAX_SEGMENT_SEC               # longest clip we may cut
     max_start = max(intro_skip, usable_end - cut_max)  # leave room for a cut
 
     # ------------------------------------------------------------------
@@ -2743,7 +2741,7 @@ def _cut_clips_from_video(
             for s, m in ranked:
                 if len(starts) >= n_clips:
                     break
-                if s in starts or any(abs(s - u) < nominal_dur * 0.5 for u in starts):
+                if s in starts or any(abs(s - u) < cut_max for u in starts):
                     continue
                 if not _clean(s):
                     continue
@@ -2754,7 +2752,7 @@ def _cut_clips_from_video(
             for s, m in ranked:
                 if len(starts) >= n_clips:
                     break
-                if s in starts or any(abs(s - u) < nominal_dur * 0.5 for u in starts):
+                if s in starts or any(abs(s - u) < cut_max for u in starts):
                     continue
                 starts.append(s)
         # Last resort: still short → random fill.
@@ -2799,7 +2797,7 @@ def _cut_clips_from_video(
             result.append(out_path)
 
     logger.info(
-        "Cut %d %s 5–7 s clips from %s (intro_skip=%.1fs)",
+        "Cut %d %s 3–4 s clips from %s (intro_skip=%.1fs)",
         len(result), "smart" if scores else "random",
         os.path.basename(video_path), intro_skip,
     )
@@ -3002,23 +3000,50 @@ async def _assemble_video(
     # Track which media indices correspond to article clips for skip logic.
     article_clip_set = set(clips[:n_article_clips])
 
-    async def _build_segment(i, media, img_flag):
+    # Plan the shots: no video shot is longer than MAX_SEGMENT_SEC (long items
+    # are split into several shots), and a source file that appears more than
+    # once is never replayed from the same position — every shot continues
+    # where the previous use of that file stopped.
+    src_len: dict[str, float] = {}
+    consumed: dict[str, float] = {}
+    plan: list[tuple[str, bool, float, float]] = []   # (media, is_image, dur, skip)
+    for media, img_flag, dur in zip(all_media, is_image, seg_durs):
+        if img_flag:
+            plan.append((media, True, dur, 0.0))
+            continue
+        base_skip = YT_CLIP_SKIP if media in article_clip_set else 0.0
+        if media not in src_len:
+            src_len[media] = _get_audio_duration(media)
+        n_parts = max(1, math.ceil(dur / MAX_SEGMENT_SEC - 1e-6))
+        part = dur / n_parts
+        for _ in range(n_parts):
+            offset = max(base_skip, consumed.get(media, 0.0))
+            if src_len[media] > 0 and offset + part > src_len[media] + 0.05:
+                if src_len[media] > part:
+                    logger.warning(
+                        "Source %s exhausted — replaying from the start",
+                        os.path.basename(media),
+                    )
+                offset = base_skip if src_len[media] - base_skip > part else 0.0
+            consumed[media] = offset + part
+            plan.append((media, False, part, offset))
+
+    async def _build_segment(i, media, img_flag, dur, skip):
         seg_path = os.path.join(workdir, f"seg_{i:03d}.mp4")
         if img_flag:
             ok = await asyncio.to_thread(
-                _make_image_segment, media, seg_durs[i], seg_path, seg_w, seg_h,
+                _make_image_segment, media, dur, seg_path, seg_w, seg_h,
             )
         else:
-            skip = YT_CLIP_SKIP if media in article_clip_set else 0.0
             ok = await asyncio.to_thread(
-                _make_video_segment, media, seg_durs[i], seg_path, skip, seg_w, seg_h,
+                _make_video_segment, media, dur, seg_path, skip, seg_w, seg_h,
             )
         if not ok:
             return None
         return seg_path
 
     seg_results = await asyncio.gather(
-        *[_build_segment(i, media, img_flag) for i, (media, img_flag) in enumerate(zip(all_media, is_image))]
+        *[_build_segment(i, *p) for i, p in enumerate(plan)]
     )
     segments = []
     for i, p in enumerate(seg_results):
@@ -3170,7 +3195,7 @@ async def fetch_gameplay_clips(
     Caller is responsible for cleaning up shared_workdir after rendering.
     """
     workdir = tempfile.mkdtemp(dir=VIDEOS_DIR, prefix="clips_")
-    N_CLIPS_ARTICLE = 8    # ~7 × 3–4 s ≈ 24–32 s — fits the target short duration
+    N_CLIPS_ARTICLE = 10   # 10 × 3–4 s ≈ 30–40 s — enough unique footage to cover the narration
 
     source_videos: list[str] = []
 
@@ -3374,11 +3399,28 @@ async def _clips_via_footage_db(
         return None
 
     # Fill unmatched scenes with the previous scene's clip (visual continuity)
+    # Fill unmatched scenes with a not-yet-used clip (any scene's alternates);
+    # only when nothing unused is left fall back to the previous scene's clip.
     first_pick = next(p for p in picks if p)
+    taken = {p["path"] for p in picks if p}
+    spare = [
+        a["path"] for p in picks if p for a in (p.get("alternates") or [])
+        if a["path"] not in taken and os.path.exists(a["path"])
+    ]
     clips: list[str] = []
     for i, p in enumerate(picks):
-        chosen = p or (picks[i - 1] if i > 0 and picks[i - 1] else first_pick)
-        clips.append(chosen["path"])
+        if p:
+            chosen = p["path"]
+        else:
+            while spare and spare[0] in taken:
+                spare.pop(0)
+            if spare:
+                chosen = spare.pop(0)
+                taken.add(chosen)
+            else:
+                prev = picks[i - 1] if i > 0 and picks[i - 1] else first_pick
+                chosen = prev["path"]
+        clips.append(chosen)
 
     windows = _scene_windows_from_cues(scenes, cues, audio_dur)
     durations = [max(0.5, e - s) for s, e in windows]
