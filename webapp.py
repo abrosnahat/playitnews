@@ -2209,14 +2209,14 @@ async def _do_publish_social(post_id: int, platform: str, post: dict, progress_c
             raw = raw.rstrip() + "\n\n" + ht
         return raw.rstrip() + "\n\nMore news in the telegram channel, link in the bio"
 
-    def _caption_ru(video: bool = True) -> str:
+    def _caption_ru(promo: bool = True) -> str:
         raw = _clean_text(post.get("ru_post_text") or post.get("post_text", ""))
         src = post.get("ru_post_text") or post.get("post_text", "")
         ht = " ".join(re.findall(r'#\w+', re.sub(r'<[^>]+>', '', src)))
         if ht and ht not in raw:
             raw = raw.rstrip() + "\n\n" + ht
         caption = raw.rstrip() + "\n\nБольше новостей в telegram-канале, ссылка в био"
-        return _with_ru_promo(caption) if video else caption
+        return _with_ru_promo(caption) if promo else caption
 
     def _tags(key: str = "post_text") -> list[str]:
         src = re.sub(r'<[^>]+>', '', post.get(key) or post.get("post_text", ""))
@@ -2315,7 +2315,7 @@ async def _do_publish_social(post_id: int, platform: str, post: dict, progress_c
         progress(f"Uploading {len(slides)}-slide carousel to Instagram RU…")
         _cr = _creds("instagram-ru")
         media_id = await instagram_carousel_publisher.publish_carousel(
-            image_paths=slides, caption=_caption_ru(video=False),
+            image_paths=slides, caption=_caption_ru(promo=False),
             user_id=(_cr.get("user_id") or INSTAGRAM_USER_ID_RU),
             access_token=(_cr.get("token") or INSTAGRAM_ACCESS_TOKEN_RU),
         )
@@ -2371,9 +2371,9 @@ async def _do_publish_social(post_id: int, platform: str, post: dict, progress_c
         progress("Generating thumbnail…")
         vk_thumb = await _make_thumb(ru_path, lang="ru")
         progress("Uploading video to VK…")
-        vk_desc = _with_ru_promo(_clean_text(
+        vk_desc = _clean_text(
             post.get("ru_post_text") or post.get("post_text", "")
-        ).rstrip() + "\n\nБольше новостей в telegram-канале, ссылка в био")
+        ).rstrip() + "\n\nБольше новостей в telegram-канале, ссылка в био"
         _cr = _creds("vk")
         vk_url = await vk_publisher.upload_video(
             video_path=vk_path, title=vk_title, description=vk_desc,
@@ -2485,7 +2485,7 @@ async def _do_publish_social(post_id: int, platform: str, post: dict, progress_c
                 progress("Starting VK upload…")
                 tasks["VK"] = asyncio.create_task(
                     vk_publisher.upload_video(
-                        video_path=_vk_path, title=ru_title, description=_caption_ru(),
+                        video_path=_vk_path, title=ru_title, description=_caption_ru(promo=False),
                         cover_image_path=ru_thumb,
                         access_token=_cr_vk.get("token"), group_id=(_cr_vk.get("group") or None),
                     )
