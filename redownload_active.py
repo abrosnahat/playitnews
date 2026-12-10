@@ -31,7 +31,7 @@ import aiohttp
 
 import database as db
 import sources
-from config import get_project, setup_dirs
+from config import DEFAULT_PROJECT, get_project, setup_dirs
 from scraper import download_images, download_videos
 
 logging.basicConfig(
@@ -120,9 +120,9 @@ async def _redownload_one(
     if deleted_imgs or deleted_vids:
         logger.info("  cleaned: %d image(s), %d video(s)", deleted_imgs, deleted_vids)
 
-    # 2) re-scrape article (project-aware — ufc posts use the fighttime
-    # source, not the playground.ru default, to pick up the right hero image)
-    project_name = post.get("project") or "gaming"
+    # 2) re-scrape article via the project's own source (sources.py) so the
+    # right hero image / embeds are picked up
+    project_name = post.get("project") or DEFAULT_PROJECT
     source = sources.get_source(get_project(project_name).get("source"))
     article = await source.scrape_article(session, url)
     if article is None:

@@ -33,8 +33,8 @@ of social-media targets, all declared in [projects.json](projects.json).
    b-roll clips selected and ordered to match the script (via Gemini Vision
    frame tagging), optional per-project overlays (e.g. UFC mid-roll ad / banner), burned-in subtitles.
 6. **Publish** — pushes the finished post/video to whichever platforms the
-   project enables: Telegram channel, Instagram Reels,
-   YouTube Shorts, VK Clips.
+   project enables: Telegram channels, Instagram Reels, YouTube Shorts,
+   VK Clips, Threads.
 
 ---
 
@@ -43,28 +43,33 @@ of social-media targets, all declared in [projects.json](projects.json).
 ### Entry points
 | File | Role |
 | --- | --- |
-| [main.py](main.py) | Orchestrator — boots the Telegram bot, schedules a periodic news check per project, runs scrape → adapt → schedule for each new article. |
+| [main.py](main.py) | Orchestrator — boots the Telegram bot, schedules a periodic news check per project, runs scrape → adapt → schedule for each new article; also schedules the periodic footage-DB refresh. |
 | [webapp.py](webapp.py) | Flask dashboard (port `5003`) — the primary control surface: review/edit posts, generate videos, publish to each platform. |
-| [start.ps1](start.ps1) | Windows launcher — kills stale processes, starts `main.py` + `webapp.py` (+ optional Cloudflare tunnel / local Telegram Bot API server). |
-| [start.sh](start.sh) | macOS/Linux equivalent of `start.ps1`. |
+| [start.ps1](start.ps1) | Windows launcher — kills stale processes, starts `main.py` + `webapp.py` (+ optional Cloudflare tunnel / local Telegram Bot API server via [start_tg_api.ps1](start_tg_api.ps1)). |
+| [start.sh](start.sh) | macOS/Linux equivalent of `start.ps1` (with [start_tg_api.sh](start_tg_api.sh)). |
+| [Dockerfile](Dockerfile), [docker-compose.yml](docker-compose.yml) | Server deployment: `web` (dashboard), `bot` (`main.py`) and optional `tunnel` (cloudflared) services; code, `.env`, `data.db`, tokens and media are bind-mounted from the host. |
 
 ### Core modules
 | File | Responsibility |
 | --- | --- |
 | [sources.py](sources.py) | Pluggable per-project news sources (currently `fighttime`) — each exposes `get_latest_links` / `scrape_article`. |
-| [scraper.py](scraper.py) | Shared article/HTML helpers, image download, HLS/YouTube/VK-embed video download (`yt-dlp`). |
-| [ai_adapter.py](ai_adapter.py) | All LLM calls — translation/adaptation, relevance filter, search-query extraction, thumbnail hook text, video scripts. Calls the Google Gemini/Gemma API; per-project prompt overrides come from `projects.json`. |
+| [scraper.py](scraper.py) | Shared article/HTML helpers (`Article`, `fetch`), image download, HLS/YouTube/VK-embed video download (`yt-dlp`). |
+| [ai_adapter.py](ai_adapter.py) | All LLM calls — translation/adaptation, relevance filter, search-query / entity extraction, thumbnail hook text, video scripts, caption segment picking. Calls the Google Gemini/Gemma API. Built-in prompts are **topic-neutral**; the niche wording comes from `projects.json → ai`. |
 | [gemini_keys.py](gemini_keys.py) | Rotates across multiple `GEMINI_API_KEY_N` keys on 429/quota errors, persists the active key across the `main.py`/`webapp.py` processes. |
 | [bot.py](bot.py) | Telegram — sends admin notifications with a link to the dashboard (no inline moderation buttons). |
 | [database.py](database.py) | SQLite (`data.db`) — seen articles, scheduled posts, publication state, per-post project tag. |
-| [config.py](config.py) | Loads `.env`, path constants, and the `projects.json` loader (`get_project`, `project_platforms`, `required_platforms`, `platform_credentials`, `project_ai`). |
-| [projects.json](projects.json) | Per-project source, check interval, platform credentials/labels, and AI prompt overrides. |
-| [video_generator.py](video_generator.py) | Builds the short video: TTS, subtitles, clip selection/ordering, project-specific overlays, final ffmpeg assembly. |
-| [thumbnail_generator.py](thumbnail_generator.py) | Renders the YouTube thumbnail (hook text over a frame). |
+| [config.py](config.py) | Loads `.env`, path constants, and the `projects.json` loader (`get_project`, `project_platforms`, `required_platforms`, `platform_credentials`, `project_ai`, `missing_ai_prompts`). |
+| [projects.json](projects.json) | Per-project source, check interval, platform credentials/labels, video options and AI prompts (gitignored — contains channel names). |
+| [video_generator.py](video_generator.py) | Builds the short video: TTS, subtitles, clip selection/ordering (footage DB → article video → YouTube search), project-specific overlays, final ffmpeg assembly. |
+| [footage_db.py](footage_db.py) | Local **FOOTAGE DATABASE**: downloads Shorts from a YouTube channel, tags them with Gemini Vision (fighters / actions / events), stores embeddings in `footage_db/index.json`; CLI `download` / `index` / `search` / `stats`. Enabled per project via `video.footage_db`. |
+| [planner.py](planner.py) | Splits a narration script into a structured scene plan (subjects, actions, search queries) used to match footage-DB clips to what is being said. |
+| [fighter_facts.py](fighter_facts.py) | Verified "fighter facts" (ufc.com + Wikipedia, quote-checked) cached in `fighter_facts/<slug>.json` for "Career So Far"-style videos. |
+| [thumbnail_generator.py](thumbnail_generator.py) | Renders the YouTube/Instagram thumbnail (hook text over a frame). |
 | [instagram_publisher.py](instagram_publisher.py) | Instagram Graph API — Reels publishing. |
-| [youtube_publisher.py](youtube_publisher.py) | YouTube Data API v3 upload (Shorts). |
+| [youtube_publisher.py](youtube_publisher.py) | YouTube Data API v3 upload (Shorts). Category from `YOUTUBE_CATEGORY_ID` (default `17` = Sports). |
 | [vk_publisher.py](vk_publisher.py) | VK API — Clips upload + optional wall post. |
-| [github_uploader.py](github_uploader.py) | Uploads media to GitHub for public hosting (used where a public URL is required). |
+| [threads_publisher.py](threads_publisher.py) | Threads API — text / image+text posts (text adapted by `ai_adapter.adapt_post_for_threads`). |
+| [github_uploader.py](github_uploader.py) | Uploads media to a public GitHub repo so Meta (Instagram/Threads) can fetch it by URL. |
 | [get_youtube_token.py](get_youtube_token.py), [get_vk_token.py](get_vk_token.py), [get_threads_token.py](get_threads_token.py) | One-shot OAuth/session helpers, run manually once per account. |
 | [redownload_active.py](redownload_active.py) | Utility to re-download missing/expired media for still-active posts. |
 
@@ -72,6 +77,9 @@ of social-media targets, all declared in [projects.json](projects.json).
 - `images/` — downloaded article images
 - `videos/` — per-article working dirs (`clips_*/`, `gen_*/`) with downloaded clips and assembled videos; `tts_manual/` for the dashboard's standalone TTS tool
 - `music/` — background music pool for video generation
+- `footage_db/` — local footage database (`fighters/`, `events/`, `actions/`, `misc/`, `_raw/`, `index.json`)
+- `fighter_facts/` — cached verified fighter facts (JSON per fighter)
+- `tunnel/` — cloudflared log when running under docker-compose
 - `assets/` — static assets checked into the repo: EAST text-detection model, optional mid-roll ad/banner overlays for video generation
 - `data.db` (SQLite, never delete in production), `playitnews.log`, `gemini_key_state.json`
 - `youtube_token.json`, `youtube_token_ru.json`, `client_secrets.json` — OAuth tokens (**not committed**)
@@ -103,8 +111,9 @@ Configure whichever platforms a project needs. `projects.json` must only
 reference credentials by env-var name (`user_id_env`, `token_env`,
 `group_env`) — never inline secrets; the values live in `.env`:
 - **Instagram Graph API**: Business/Creator account + Facebook Page, app with `instagram_content_publish` permission → `INSTAGRAM_USER_ID` / `INSTAGRAM_ACCESS_TOKEN` (+ `_RU` variants), obtained as a long-lived token from the Meta App Dashboard (Instagram → API Setup).
-- **YouTube Data API v3**: `client_secrets.json` from Google Cloud Console + `get_youtube_token.py` to produce `youtube_token.json` (`_ru` variant for a second channel).
+- **YouTube Data API v3**: `client_secrets.json` from Google Cloud Console + `get_youtube_token.py` to produce `youtube_token.json` (`_ru` variant for a second channel). `YOUTUBE_CATEGORY_ID` defaults to `17` (Sports); set `20` for Gaming, `25` for News & Politics.
 - **VK API**: `VK_ACCESS_TOKEN` with `video` scope + `VK_GROUP_ID`. Helper: `get_vk_token.py`.
+- **Threads API**: `THREADS_USER_ID` / `THREADS_ACCESS_TOKEN` (+ `_RU`). Helper: `get_threads_token.py`. Image posts need `GITHUB_MEDIA_TOKEN` / `GITHUB_MEDIA_REPO` (see `github_uploader.py`).
 
 ### 5. Configure `.env`
 There is no `.env.example` in this repo — create `.env` in the project root and fill in the variables referenced in [config.py](config.py): Telegram tokens/IDs, `GEMINI_API_KEY` (+ platform credentials above), plus optional tuning knobs (`CHECK_INTERVAL_MINUTES`, `YT_CLIP_SKIP`, `YT_MAX_FILESIZE`, `PIXABAY_API_KEY`, `SMART_FRAME_MATCH`, `TTS_BACKEND`, `TTS_PODCAST_POLISH`, etc. — see comments in `config.py` / `video_generator.py`).
@@ -113,9 +122,28 @@ There is no `.env.example` in this repo — create `.env` in the project root an
 Add/edit a project block: `title`, `source` (a key from `sources.py`'s
 `_SOURCES`), `check_interval_minutes`, `platforms` (one entry per publish
 target, referencing env vars or inline credentials, `counts_as_published`
-to exclude Telegram from the "fully published" count), and optional `ai`
-prompt overrides (`search_query`, `relevance`, `post_text_en`/`post_text_ru`,
-`video_script`, `thumbnail_hook`).
+to exclude Telegram from the "fully published" count), optional
+`video.footage_db: true` to use the local footage database, and the `ai`
+prompt block.
+
+**AI prompts are part of the project, not the code.** The built-in prompts in
+`ai_adapter.py` are deliberately topic-neutral ("news"); everything that makes
+the output sound like UFC coverage lives in `projects.json → ai`. Required keys
+(`config.REQUIRED_AI_PROMPTS`, checked at `main.py` startup — a warning is
+logged for each missing one): `post_text_en`, `post_text_ru`, `video_script`
+(`en`/`ru`), `thumbnail_hook` (`en`/`ru`), `search_query`. Optional:
+`post_text_threads` (`en`/`ru`), `entity_queries`, `relevance`
+(`{"enabled": true, "user": "...", "keywords": [...]}` — no filtering when
+absent). Each value is a bare user-prompt string, `{"system", "user"}`, or a
+per-language `{"en": {...}, "ru": {...}}` mapping; templates use `{title}`,
+`{body}`, `{post_text}`, `{script}` placeholders.
+
+### 7. (Optional) Docker
+```bash
+docker compose up -d --build     # web (dashboard) + bot (+ tunnel)
+```
+The image only contains dependencies; the repo directory is bind-mounted into
+`/app`, so `.env`, `data.db`, tokens and media stay on the host.
 
 ---
 
@@ -140,7 +168,8 @@ first to avoid Telegram `getUpdates` conflicts and port clashes on `:5003`.
 Open `http://localhost:5003`. Each detected article becomes a post card:
 review/edit the EN and RU text, generate a short video (with optional
 project-specific overlays),
-preview it, then publish per-platform (Telegram / Instagram / YouTube / VK)
+preview it, then publish per-platform (Telegram / Instagram / YouTube / VK /
+Threads)
 — separately for EN and RU where applicable. A
 project tab bar filters posts by project. A standalone "paste text → TTS
 audio" tool is also available from the dashboard header.
@@ -154,13 +183,13 @@ approval/editing/publishing all happens in the dashboard.
 
 - **Async-first**: scraping, downloads, Telegram I/O use `asyncio` + `aiohttp`; `aiofiles` for disk I/O inside coroutines.
 - **Logging**: `logging.getLogger(__name__)` per module → stdout + `playitnews.log`. Noisy third-party loggers (`httpx`, `apscheduler`, `telegram*`) are silenced in `main.py` — preserve that.
-- **Multi-project**: never hardcode project-specific values (channel names, prompts, credentials) in code — add them to `projects.json` / `.env` and read them via `config.py`.
+- **Multi-project**: never hardcode project-specific values (channel names, prompts, topic words, credentials) in code — add them to `projects.json` / `.env` and read them via `config.py`. Code-level defaults must stay topic-neutral.
 - **SQLite schema changes**: add migrations carefully in `database.py`; `data.db` is shared with the running service.
 - Russian comments/log messages are common in this codebase — keep them when editing nearby code unless asked otherwise.
 
 ## Things to avoid
 
-- Don't commit `.env`, `*.json` token files, `data.db`, `playitnews.log`, `gemini_key_state.json`, or media under `images/` / `videos/` / `music/`.
+- Don't commit `.env`, `projects.json`, `*.json` token files, `data.db`, `playitnews.log`, `gemini_key_state.json`, or media under `images/` / `videos/` / `music/` / `footage_db/` / `fighter_facts/`.
 - Don't hardcode credentials — always read through `config.py` / `projects.json`.
 - Don't run the bot twice against the same Telegram token (causes `getUpdates` conflicts); `start.ps1`/`start.sh` handle cleanup — respect it.
 - Don't switch the LLM backend without keeping `ai_adapter.py` and the `GEMINI_*` env vars consistent (Ollama support has been removed — Gemini/Gemma is the only backend).

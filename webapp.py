@@ -1,7 +1,7 @@
 """
 Local web dashboard for PlayItNews post management.
 Run:  python webapp.py
-Open: http://localhost:5000
+Open: http://localhost:5003
 """
 import asyncio
 import glob
@@ -367,7 +367,7 @@ def api_posts():
 
     # Project scoping: when a specific project is requested, filter by it and
     # use that project's required-platform count as the "fully published"
-    # threshold for the active feed (gaming = 5, ufc = 3, …).
+    # threshold for the active feed (differs per project).
     proj_clause = ""
     proj_params: list = []
     if project and project != "all":
@@ -387,7 +387,7 @@ def api_posts():
             for _ in _req
         )
         if _name == DEFAULT_PROJECT and project == "all":
-            # Posts with an empty / legacy project (e.g. old 'gaming') use the
+            # Posts with an empty / unknown (legacy) project use the
             # default project's requirements.
             _match = (
                 "(project = ? OR project IS NULL OR project = '' OR project NOT IN ("
@@ -658,7 +658,7 @@ async def _do_publish_telegram(post_id: int) -> None:
     if not post:
         raise ValueError(f"Post #{post_id} not found")
 
-    project    = post.get("project") or "gaming"
+    project    = post.get("project") or DEFAULT_PROJECT
     text       = post["post_text"]
     ru_text    = post.get("ru_post_text")
     images     = [p for p in post.get("image_paths", [])  if os.path.exists(p)]
@@ -671,8 +671,8 @@ async def _do_publish_telegram(post_id: int) -> None:
     ru_cr = platform_credentials(project, "telegram-ru")
     en_channel = en_cr.get("channel") or ""
     ru_channel = ru_cr.get("channel") or ""
-    en_footer = en_cr.get("footer") or "@playitgamesnews"
-    ru_footer = ru_cr.get("footer") or "@readitgames"
+    en_footer = en_cr.get("footer") or en_channel
+    ru_footer = ru_cr.get("footer") or ru_channel
 
     async with _make_bot() as bot:
         # Main EN channel — skip if this project has no EN channel configured
@@ -710,7 +710,7 @@ async def _do_publish_telegram(post_id: int) -> None:
 
 # Video platforms that (together with Telegram) mean a post is fully published.
 # The concrete set is per-project (see projects.json); this constant is only a
-# fallback for the default gaming project when a post has no project set.
+# fallback when a post's project is unknown / has no platforms configured.
 _REQUIRED_VIDEO_PLATFORMS = {"instagram", "instagram-ru", "youtube", "youtube-ru", "vk"}
 
 
@@ -828,7 +828,7 @@ def api_mark_done(post_id: int):
 
 @app.route("/api/posts/<int:post_id>/republish-ru", methods=["POST"])
 def api_republish_ru(post_id: int):
-    """Re-send ru_post_text to @readitgames (useful when the second channel failed silently)."""
+    """Re-send ru_post_text to the project's Telegram RU channel (useful when the second channel failed silently)."""
     post = db.get_scheduled_post(post_id)
     if not post:
         return jsonify({"error": "Post not found"}), 404
@@ -910,7 +910,7 @@ def api_delete_media(post_id: int):
 
 @app.route("/api/posts/<int:post_id>/republish-en", methods=["POST"])
 def api_republish_en(post_id: int):
-    """Re-send post_text to @playitgamesnews (main EN channel)."""
+    """Re-send post_text to the project's Telegram EN channel."""
     post = db.get_scheduled_post(post_id)
     if not post:
         return jsonify({"error": "Post not found"}), 404
@@ -929,14 +929,14 @@ def api_republish_en(post_id: int):
 
 async def _do_republish_ru(post_id: int) -> None:
     post = db.get_scheduled_post(post_id)
-    project = post.get("project") or "gaming"
+    project = post.get("project") or DEFAULT_PROJECT
     ru_text = post["ru_post_text"]
     images  = [p for p in post.get("image_paths", [])  if os.path.exists(p)]
     raw_videos = [p for p in post.get("video_paths", []) if os.path.exists(p)]
     videos = _prepare_videos_for_tg(raw_videos, post_id=post_id)
     ru_cr = platform_credentials(project, "telegram-ru")
     ru_channel = ru_cr.get("channel") or ""
-    ru_footer = ru_cr.get("footer") or "@readitgames"
+    ru_footer = ru_cr.get("footer") or ru_channel
     if not ru_channel:
         raise ValueError(f"No Telegram RU channel configured for project '{project}'")
     async with _make_bot() as bot:
@@ -949,14 +949,14 @@ async def _do_republish_ru(post_id: int) -> None:
 
 async def _do_republish_en(post_id: int) -> None:
     post = db.get_scheduled_post(post_id)
-    project = post.get("project") or "gaming"
+    project = post.get("project") or DEFAULT_PROJECT
     en_text = post["post_text"]
     images  = [p for p in post.get("image_paths", [])  if os.path.exists(p)]
     raw_videos = [p for p in post.get("video_paths", []) if os.path.exists(p)]
     videos = _prepare_videos_for_tg(raw_videos, post_id=post_id)
     en_cr = platform_credentials(project, "telegram-en")
     en_channel = en_cr.get("channel") or ""
-    en_footer = en_cr.get("footer") or "@playitgamesnews"
+    en_footer = en_cr.get("footer") or en_channel
     if not en_channel:
         raise ValueError(f"No Telegram EN channel configured for project '{project}'")
     async with _make_bot() as bot:
@@ -1435,7 +1435,7 @@ def api_create_manual_post():
     def _run():
         try:
             # If no uploaded file but a YouTube URL was given, download it first
-            # so fetch_gameplay_clips uses it as the source instead of searching.
+            # so fetch_footage_clips uses it as the source instead of searching.
             if not uploaded_path and youtube_url:
                 _push(post_id, f"Downloading source video from YouTube…", "progress")
                 dest = _run_async(_fetch_manual_youtube_video(post_id, youtube_url))
@@ -1698,7 +1698,7 @@ async def _generate_video(post_id: int, lang: str, include_images: bool = False,
             progress("🇬🇧 EN: generating script…")
             en_script = await ai_adapter.generate_video_script(
                 post_text=post["post_text"], article_title=en_title, lang="en",
-                prompt=config.project_ai(post.get("project") or "gaming", "video_script"),
+                prompt=config.project_ai(post.get("project") or DEFAULT_PROJECT, "video_script"),
             )
             en_script = re.sub(r'<[^>]+>', '', en_script or '').strip()
             reason = _script_invalid(en_script)
@@ -1721,7 +1721,7 @@ async def _generate_video(post_id: int, lang: str, include_images: bool = False,
                 post_text=post.get("ru_post_text") or post["post_text"],
                 article_title=post["article_title"],
                 lang="ru",
-                prompt=config.project_ai(post.get("project") or "gaming", "video_script"),
+                prompt=config.project_ai(post.get("project") or DEFAULT_PROJECT, "video_script"),
             )
             ru_script = re.sub(r'<[^>]+>', '', ru_script or '').strip()
             reason = _script_invalid(ru_script)
@@ -1742,14 +1742,14 @@ async def _generate_video(post_id: int, lang: str, include_images: bool = False,
         progress("Step 2/4: Synthesizing voices…")
         if check_cancel(): raise InterruptedError("Cancelled")
         title = post.get("article_title", "")
-        project = post.get("project") or "gaming"
+        project = post.get("project") or DEFAULT_PROJECT
         with _tasks_lock:
             search_query = _yt_queries.pop(post_id, None)
         user_query = bool(search_query)
         if not search_query:
             # Build the YouTube search query using this project's prompt
-            # (projects.json → ai.search_query); falls back to game-title
-            # extraction when the project has no override.
+            # (projects.json → ai.search_query); falls back to a neutral
+            # subject-extraction prompt when the project has no override.
             search_query = await ai_adapter.extract_search_query(
                 title, config.project_ai(project, "search_query")
             )
@@ -1787,7 +1787,7 @@ async def _generate_video(post_id: int, lang: str, include_images: bool = False,
                     source_script or "", entity_prompt
                 )
 
-        # --- Step 3: Fetch gameplay clips ---
+        # --- Step 3: Fetch footage clips ---
         if use_footage_db and not user_query:
             progress("Step 3/4: Using local footage database (scene matching per language)…")
             if check_cancel(): raise InterruptedError("Cancelled")
@@ -1802,7 +1802,7 @@ async def _generate_video(post_id: int, lang: str, include_images: bool = False,
                 progress(f"Step 3/4: Searching YouTube for '{search_query}'…")
             if check_cancel(): raise InterruptedError("Cancelled")
             yt_skip = db.increment_yt_skip(post_id, YT_SKIP_STEP) - YT_SKIP_STEP
-            article_videos, yt_clips, clips_workdir = await video_generator.fetch_gameplay_clips(
+            article_videos, yt_clips, clips_workdir = await video_generator.fetch_footage_clips(
                 post=post, search_query=search_query, yt_skip=yt_skip, user_query=user_query,
                 search_queries=entity_queries,
             )
@@ -2027,11 +2027,15 @@ async def _do_publish_social(post_id: int, platform: str, post: dict, progress_c
             progress_cb(msg, type_)
     en_path = db.get_generated_video_path(post_id)
     ru_path = db.get_generated_video_path_ru(post_id)
-    project = post.get("project") or "gaming"
+    project = post.get("project") or DEFAULT_PROJECT
 
     def _creds(key: str) -> dict:
         """Resolve this project's credentials for a platform key."""
         return platform_credentials(project, key)
+
+    def _project_title() -> str:
+        """Human title of the project (projects.json → title) for fallback video titles."""
+        return (config.get_project(project).get("title") or "News").strip()
 
     def _caption_en() -> str:
         raw = _clean_text(post.get("post_text", ""))
@@ -2129,9 +2133,9 @@ async def _do_publish_social(post_id: int, platform: str, post: dict, progress_c
             raise ValueError("EN video not found — generate video first.")
         progress("Translating title to English…")
         _raw_yt_title = await ai_adapter.translate_title_to_english(
-            post.get("article_title", "") or f"Gaming news #{post_id}"
+            post.get("article_title", "") or f"{_project_title()} #{post_id}"
         )
-        yt_title = (_raw_yt_title if _raw_yt_title and not re.search(r'[а-яёА-ЯЁ]', _raw_yt_title) else "Gaming News")[:100]
+        yt_title = (_raw_yt_title if _raw_yt_title and not re.search(r'[а-яёА-ЯЁ]', _raw_yt_title) else _project_title())[:100]
         progress("Generating thumbnail…")
         yt_thumb = await _make_thumb(en_path, lang="en", title=yt_title)
         progress("Uploading Short to YouTube…")
@@ -2147,7 +2151,7 @@ async def _do_publish_social(post_id: int, platform: str, post: dict, progress_c
     elif platform == "youtube-ru":
         if not ru_path or not os.path.exists(ru_path):
             raise ValueError("RU video not found — generate video first.")
-        yt_title = (post.get("article_title") or f"Gaming news #{post_id}")[:100]
+        yt_title = (post.get("article_title") or f"{_project_title()} #{post_id}")[:100]
         progress("Generating thumbnail…")
         yt_thumb = await _make_thumb(ru_path, lang="ru")
         progress("Uploading Short to YouTube RU…")
@@ -2165,7 +2169,7 @@ async def _do_publish_social(post_id: int, platform: str, post: dict, progress_c
     elif platform == "vk":
         if not ru_path or not os.path.exists(ru_path):
             raise ValueError("RU video not found — generate video first.")
-        vk_title = (post.get("article_title") or f"Gaming news #{post_id}")[:128]
+        vk_title = (post.get("article_title") or f"{_project_title()} #{post_id}")[:128]
         progress("Generating thumbnail…")
         vk_thumb = await _make_thumb(ru_path, lang="ru")
         progress("Uploading video to VK…")
@@ -2216,10 +2220,10 @@ async def _do_publish_social(post_id: int, platform: str, post: dict, progress_c
         if platform in ("all", "all-combined") and en_path and os.path.exists(en_path):
             progress("Translating EN title…")
             _raw_en_title = (await ai_adapter.translate_title_to_english(
-                post.get("article_title", "") or f"Gaming news #{post_id}"
+                post.get("article_title", "") or f"{_project_title()} #{post_id}"
             ))[:100]
             # Only pass as title if it's actually English (no Cyrillic).
-            en_title = (_raw_en_title if _raw_en_title and not re.search(r'[а-яёА-ЯЁ]', _raw_en_title) else "Gaming News")[:100]
+            en_title = (_raw_en_title if _raw_en_title and not re.search(r'[а-яёА-ЯЁ]', _raw_en_title) else _project_title())[:100]
             progress("Generating EN thumbnail…")
             en_thumb = await _make_thumb(en_path, lang="en", title=en_title)
             en_desc = _clean_text(post.get("post_text", "")).rstrip() + "\n\nMore news in the telegram channel, link in the bio"
@@ -2250,7 +2254,7 @@ async def _do_publish_social(post_id: int, platform: str, post: dict, progress_c
         # "Threads EN"/"Threads RU" buttons if a manual Threads post is ever needed.
 
         if platform in ("all-ru", "all-combined") and ru_path and os.path.exists(ru_path):
-            ru_title = (post.get("article_title") or f"Gaming news #{post_id}")[:100]
+            ru_title = (post.get("article_title") or f"{_project_title()} #{post_id}")[:100]
             progress("Generating RU thumbnail…")
             ru_thumb = await _make_thumb(ru_path, lang="ru")
             _cr_ig_ru = _creds("instagram-ru")

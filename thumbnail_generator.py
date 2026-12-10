@@ -56,7 +56,7 @@ def _render_thumbnail(
     height: int,
 ) -> bool:
     """
-    Core render: gaming-style thumbnail.
+    Core render: bold "clickbait" news thumbnail.
     - scale-to-fill crop of source image
     - dark gradient overlay on bottom half
     - Impact font, italic shear

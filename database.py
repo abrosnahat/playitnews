@@ -64,6 +64,10 @@ def init_db() -> None:
             "ALTER TABLE scheduled_posts ADD COLUMN yt_skip_count INTEGER DEFAULT 0",
             "ALTER TABLE scheduled_posts ADD COLUMN ru_post_text TEXT DEFAULT NULL",
             "ALTER TABLE scheduled_posts ADD COLUMN generated_video_path_ru TEXT DEFAULT NULL",
+            # Legacy column defaults ('gaming' was the original single project).
+            # Existing rows keep that value; the webapp maps unknown project
+            # names onto the default project, and every INSERT passes an
+            # explicit project, so the default is never relied upon.
             "ALTER TABLE scheduled_posts ADD COLUMN project TEXT DEFAULT 'gaming'",
             "ALTER TABLE seen_articles ADD COLUMN project TEXT DEFAULT 'gaming'",
             # JSON array of platform keys already published (dashboard)
@@ -140,7 +144,7 @@ def is_article_seen(url: str) -> bool:
         return row is not None
 
 
-def mark_article_seen(url: str, title: str, project: str = "gaming") -> None:
+def mark_article_seen(url: str, title: str, project: str = config.DEFAULT_PROJECT) -> None:
     with get_conn() as conn:
         conn.execute(
             "INSERT OR IGNORE INTO seen_articles (url, title, project) VALUES (?, ?, ?)",
@@ -158,7 +162,7 @@ def create_scheduled_post(
     scheduled_at: datetime,
     video_paths: list[str] | None = None,
     ru_post_text: str | None = None,
-    project: str = "gaming",
+    project: str = config.DEFAULT_PROJECT,
 ) -> int:
     post_text = _normalize_tg_html(post_text) or ""
     ru_post_text = _normalize_tg_html(ru_post_text)

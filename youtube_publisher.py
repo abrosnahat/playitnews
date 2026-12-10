@@ -4,7 +4,7 @@ YouTube Shorts publisher via YouTube Data API v3.
 Flow:
   1. Load OAuth2 credentials from youtube_token.json (created by get_youtube_token.py).
   2. Upload MP4 as a YouTube Short (vertical video ≤60s is auto-classified as Short).
-  3. Set title, description, tags, category=Gaming, privacy=public.
+  3. Set title, description, tags, category (YOUTUBE_CATEGORY_ID), privacy=public.
   4. Optionally set a custom thumbnail via thumbnails.set (works for Shorts too;
      requires custom-thumbnail permission on the channel — verified account).
 
@@ -14,7 +14,7 @@ Requirements:
 Environment / files (see config.py):
   client_secrets.json  — OAuth2 client credentials from Google Cloud Console
   youtube_token.json   — OAuth2 token (created by get_youtube_token.py, auto-refreshes)
-  YOUTUBE_CATEGORY_ID  — YouTube category (default: 20 = Gaming)
+  YOUTUBE_CATEGORY_ID  — YouTube category (default: 17 = Sports; 20 = Gaming)
 """
 import asyncio
 import logging

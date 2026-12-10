@@ -187,7 +187,7 @@ def _sanitize_telegram_html(text: str) -> str:
     return text
 
 
-# Telegram caption limit minus buffer for footer (\n\n@readitgames ~15 chars) and HTML tag overhead
+# Telegram caption limit minus buffer for the channel footer (\n\n@channel ~15 chars) and HTML tag overhead
 _CAPTION_BODY_LIMIT = 900
 
 
@@ -207,9 +207,16 @@ def _trim_post_text(text: str, limit: int = _CAPTION_BODY_LIMIT) -> str:
     # Re-sanitize to close any tags split by the cut
     return _sanitize_telegram_html(cut.rstrip())
 
+# ---------------------------------------------------------------------------
+# Default prompts below are deliberately topic-neutral ("news"). The actual
+# niche-specific wording (UFC, …) MUST come from projects.json → ai.* — see
+# config.REQUIRED_AI_PROMPTS. These defaults only keep the pipeline working
+# when a project forgot to define a prompt.
+# ---------------------------------------------------------------------------
+
 SYSTEM_PROMPT = (
-    "You are an expert gaming news editor writing for a Telegram channel. "
-    "Transform Russian gaming news into punchy, engaging English Telegram posts."
+    "You are an expert news editor writing for a Telegram channel. "
+    "Transform Russian news articles into punchy, engaging English Telegram posts."
 )
 
 
@@ -217,24 +224,25 @@ async def adapt_article_ru(title: str, body: str, prompt=None) -> str:
     """
     Создаёт русскоязычный Telegram-пост из русской статьи.
 
-    ``prompt`` — необязательный переопределяющий промпт проекта (из projects.json).
+    ``prompt`` — промпт проекта (projects.json → ai.post_text_ru). Без него
+    используется нейтральный промпт «про новости» без привязки к тематике.
     """
     _sys, _user = _prompt_parts(prompt)
     default_system = (
-        "Ты опытный редактор игровых новостей. Пишешь живые, увлекательные посты "
+        "Ты опытный редактор новостей. Пишешь живые, увлекательные посты "
         "для русскоязычной аудитории. Только русский язык в ответе."
     )
     if _user:
         user_message = _render_prompt(_user, title=title, body=body[:4000])
     else:
         user_message = (
-            "Перепиши следующую игровую новость как пост для русскоязычного Telegram-канала.\n"
+            "Перепиши следующую новость как пост для русскоязычного Telegram-канала.\n"
             "ВАЖНО: Весь ответ должен быть исключительно на русском языке.\n\n"
             "Структура поста (строго в таком порядке):\n"
             "1. <b>Заголовок</b> — цепляющий, с сутью новости. Можно добавить 1 эмодзи в конец заголовка.\n"
             "2. Лид — 1–2 строки: что произошло и почему важно.\n"
-            "3. Детали списком через тире (—): что добавили/показали, дата, механики, платформы — только то что есть в статье.\n"
-            "4. Реакции/факты (если есть): что заметили игроки, реакция комьюнити, утечки.\n"
+            "3. Детали списком через тире (—): ключевые факты, даты, участники — только то что есть в статье.\n"
+            "4. Реакции/контекст (если есть): цитаты, реакция аудитории, предыстория.\n"
             "5. Итог — 1 строка с ожиданиями или выводом.\n"
             "6. Пустая строка, затем 5–8 хэштегов через пробел.\n\n"
             "Правила:\n"
@@ -264,7 +272,7 @@ async def adapt_article_ru(title: str, body: str, prompt=None) -> str:
     except ValueError:
         # Retry with a simpler prompt that the model can't misinterpret
         simple_prompt = (
-            f"Напиши Telegram-пост об этой игровой новости на русском языке.\n"
+            f"Напиши Telegram-пост об этой новости на русском языке.\n"
             f"Начни с <b>заголовка</b>, затем 3–4 предложения о сути новости, затем хэштеги.\n\n"
             f"Заголовок: {title}\n\nТекст: {body[:2000]}\n\nПост:"
         )
@@ -279,7 +287,7 @@ async def adapt_article_ru(title: str, body: str, prompt=None) -> str:
                 return post_text
         except Exception as exc2:
             logger.error("Gemma (RU) retry failed: %s", exc2)
-        return f"<b>{title}</b>\n\n#игры #новости #gaming"
+        return f"<b>{title}</b>\n\n#новости"
 
 
 async def adapt_article(title: str, body: str, prompt=None) -> str:
@@ -287,20 +295,21 @@ async def adapt_article(title: str, body: str, prompt=None) -> str:
     Translate, rephrase, and adapt the Russian article into an English Telegram post.
     Uses the Gemini API (requires ``GEMINI_API_KEY``).
 
-    ``prompt`` — optional per-project prompt override (from projects.json).
+    ``prompt`` — the project's prompt (projects.json → ai.post_text_en). Without
+    it a topic-neutral "news" prompt is used.
     """
     _sys, _user = _prompt_parts(prompt)
     if _user:
         user_message = _render_prompt(_user, title=title, body=body[:4000])
     else:
         user_message = (
-            "Transform the following Russian gaming news into an English Telegram post.\n"
+            "Transform the following Russian news article into an English Telegram post.\n"
             "IMPORTANT: Your entire response must be in English only.\n\n"
             "Post structure (follow this order):\n"
             "1. <b>Headline</b> — punchy, captures the news. You may add 1 emoji at the end of the headline.\n"
             "2. Lead — 1–2 lines: what happened and why it matters.\n"
-            "3. Details as a bullet list with em-dashes (—): what was shown/added, release date, mechanics, platforms — only facts from the article.\n"
-            "4. Reactions/facts (if available): what fans noticed, community reaction, leaks.\n"
+            "3. Details as a bullet list with em-dashes (—): key facts, dates, people involved — only facts from the article.\n"
+            "4. Reactions/context (if available): quotes, audience reaction, backstory.\n"
             "5. Conclusion — 1 line with takeaway or expectations.\n"
             "6. Blank line, then 5–8 hashtags separated by spaces.\n\n"
             "Rules:\n"
@@ -329,7 +338,7 @@ async def adapt_article(title: str, body: str, prompt=None) -> str:
         return post_text
     except ValueError:
         simple_prompt = (
-            f"Write a Telegram post in English about this gaming news.\n"
+            f"Write a Telegram post in English about this news story.\n"
             f"Start with <b>headline in bold</b>, then 3–4 sentences about the news, then hashtags.\n\n"
             f"Title: {title}\n\nBody: {body[:2000]}\n\nPost:"
         )
@@ -344,7 +353,7 @@ async def adapt_article(title: str, body: str, prompt=None) -> str:
                 return post_text
         except Exception as exc2:
             logger.error("Gemma (EN) retry failed: %s", exc2)
-        return f"{title}\n\n[AI processing failed. Please edit before publishing.]\n\n#gaming #news"
+        return f"{title}\n\n[AI processing failed. Please edit before publishing.]\n\n#news"
 
 
 # Threads posts are capped at 500 chars (emoji counted as multi-byte) — stay
@@ -373,7 +382,7 @@ async def adapt_post_for_threads(title: str, body: str, lang: str = "en", prompt
             "без канцелярита и без HTML. Только русский язык."
         )
         default_user = (
-            "Адаптируй следующую игровую новость в короткий нативный пост для Threads.\n\n"
+            "Адаптируй следующую новость в короткий нативный пост для Threads.\n\n"
             "Правила:\n"
             "- Только простой текст, БЕЗ HTML и markdown\n"
             "- Разговорный, живой тон, зацепка в первой строке\n"
@@ -388,7 +397,7 @@ async def adapt_post_for_threads(title: str, body: str, lang: str = "en", prompt
             "posts — no corporate tone, no HTML."
         )
         default_user = (
-            "Adapt the following gaming news into a short, native-feeling Threads post.\n\n"
+            "Adapt the following news story into a short, native-feeling Threads post.\n\n"
             "Rules:\n"
             "- Plain text only, NO HTML or markdown\n"
             "- Conversational, punchy tone, hook in the first line\n"
@@ -426,65 +435,32 @@ async def adapt_post_for_threads(title: str, body: str, lang: str = "en", prompt
         return fallback
 
 
-# Keywords that guarantee a title is gaming-related — bypass LLM entirely
-_GAMING_KEYWORDS = [
-    # Игровые термины (RU)
-    "игр", "геймпл", "патч", "обновлени", "длс", "dlc", "моддинг", "мод ",
-    "датамайн", "катсцен", "геймер", "игрок", "игровой", "игровая",
-    "консол", "приставк", "релиз", "анонс", "трейлер", "геймплей",
-    "разработчик", "издател", "студи", "esports", "киберспорт",
-    "стример", "стрим",
-    "ремейк", "ремастер", "сиквел", "приквел", "спин-офф", "аддон",
-    # Game franchise / engine names (EN, recognizable in RU titles)
-    "fallout", "elder scrolls", "elden ring", "stalker", "s.t.a.l.k.e.r",
-    "cyberpunk", "witcher", "assassin", "call of duty", "battlefield",
-    "resident evil", "silent hill", "final fantasy", "grand theft",
-    "gta", "red dead", "halo", "forza", "minecraft", "roblox",
-    "baldur", "diablo", "starcraft", "warcraft", "world of warcraft",
-    "overwatch", "counter-strike", "half-life", "portal", "dota",
-    "league of legends", "valorant", "fortnite", "apex legends",
-    "death stranding", "god of war", "horizon", "spider-man", "marvel",
-    "souls", "bloodborne", "sekiro", "unreal engine", "re engine",
-    "nintendo", "playstation", "xbox", "steam", "epic games",
-    "black flag", "black ops", "modern warfare", "ghost recon",
-    "far cry", "watch dogs", "rainbow six", "division", "crew",
-    "remake", "remaster", "expansion",
-]
-
-
-async def is_gaming_related(title: str, prompt=None) -> bool:
+async def is_relevant(title: str, prompt=None) -> bool:
     """
-    Ask Gemini whether a news article title is about video games.
-    Returns True  → process the article.
-    Returns False → skip it.
-    Falls back to True (fail-open) if Gemini is unavailable.
+    Ask the LLM whether a news headline is on-topic for the project.
+    Returns True  ? process the article.
+    Returns False ? skip it.
+    Falls back to True (fail-open) if the LLM is unavailable.
 
-    ``prompt`` — optional per-project prompt override (from projects.json).
+    ``prompt`` ? the project's relevance config (projects.json ? ai.relevance):
+    either a bare user-prompt string or an object
+    ``{"enabled": bool, "system": str, "user": str, "keywords": [str, ?]}``.
+    ``keywords`` is an optional list of lowercase substrings that mark a title
+    as relevant without an LLM call. The code has no built-in topic of its
+    own, so without a usable ``user`` prompt every title is accepted.
     """
     title_lower = title.lower()
-    for kw in _GAMING_KEYWORDS:
-        if kw in title_lower:
-            logger.info("AI фильтр [+] (keyword '%s'): '%s'", kw.strip(), title[:70])
+    keywords = prompt.get("keywords") if isinstance(prompt, dict) else None
+    for kw in keywords or []:
+        if isinstance(kw, str) and kw and kw.lower() in title_lower:
+            logger.info("AI ?????? [+] (keyword '%s'): '%s'", kw.strip(), title[:70])
             return True
 
     _sys, _user = _prompt_parts(prompt)
-    if _user:
-        user_message = _render_prompt(_user, title=title)
-    else:
-        user_message = (
-            "You are a gaming news filter for a Russian gaming news site. Answer with YES or NO only.\n\n"
-            "Answer YES if the title is about:\n"
-            "- Any video game (known or unknown), game update, patch, DLC, expansion\n"
-            "- Game development news, game engines, studios, publishers\n"
-            "- Game consoles, gaming hardware, peripherals\n"
-            "- Esports, streamers, game mods\n"
-            "- ANY title that could plausibly be a video game name\n\n"
-            "When in doubt — answer YES. Only answer NO if the title is clearly and obviously "
-            "about something unrelated to gaming: a non-gaming movie, TV series, smartphone, "
-            "tablet, or non-gaming consumer product.\n\n"
-            f"Title: {title}\n\n"
-            "Answer (YES or NO):"
-        )
+    if not _user:
+        logger.debug("AI ??????: ?????? relevance ?? ?????, ?????? ???????: '%s'", title[:70])
+        return True
+    user_message = _render_prompt(_user, title=title)
     _messages = [{"role": "user", "content": user_message}]
     if _sys:
         _messages.insert(0, {"role": "system", "content": _sys})
@@ -493,11 +469,11 @@ async def is_gaming_related(title: str, prompt=None) -> bool:
             _messages, num_predict=2000, timeout=120
         )).upper()
         result = "YES" in answer
-        logger.info("AI фильтр [%s]: '%s'", "+" if result else "-", title[:70])
+        logger.info("AI ?????? [%s]: '%s'", "+" if result else "-", title[:70])
         return result
     except Exception as exc:
-        logger.warning("AI фильтр недоступен (%s), разрешаем статью: %s", exc, title[:70])
-        return True  # fail-open: не блокируем если Gemini недоступен
+        logger.warning("AI ?????? ?????????? (%s), ????????? ??????: %s", exc, title[:70])
+        return True  # fail-open: ?? ????????? ???? Gemini ??????????
 
 
 async def _call_llm_chat(
@@ -523,50 +499,28 @@ async def _call_llm_chat(
     return data["message"]["content"].strip()
 
 
-async def extract_game_name(article_title: str) -> str:
-    """
-    Ask Gemini to extract a concise YouTube search query from the article headline.
-    For game news: returns the game title (e.g. "GTA 6", "Elden Ring 2").
-    For other gaming/tech news: returns a short descriptive query suitable for
-    finding relevant YouTube footage (e.g. "PC gaming setup", "game awards ceremony").
-    Returns an English query string, or empty string on failure.
-    """
-    user_message = (
-        "Given the following news headline, write a short YouTube search query (2-5 words in English) "
-        "that would find relevant video footage for this story.\n\n"
-        "PRIORITY RULES (follow in order):\n"
-        "1. If the headline mentions a specific game title — return ONLY the game title (e.g. 'GTA 6', 'Silent Hill 2', 'Elden Ring'). "
-        "Ignore any journalist names, company names, or studio names — the game title is always the priority.\n"
-        "2. If there is no specific game title but there are gaming/tech topics — return a short descriptive query.\n"
-        "3. Return ONLY the search query, nothing else — no punctuation, no explanation, no names of people or studios.\n\n"
-        f"Headline: {article_title}\n\n"
-        "Search query:"
-    )
-    try:
-        name = (await _call_llm_chat(
-            [{"role": "user", "content": user_message}], num_predict=2000, timeout=120
-        )).strip('"\'')
-        if name and len(name) <= 60:
-            logger.info("AI game name: '%s' ← '%s'", name, article_title[:60])
-            return name
-    except Exception as exc:
-        logger.warning("extract_game_name failed: %s", exc)
-    return ""
+_DEFAULT_SEARCH_QUERY_PROMPT = (
+    "Given the following news headline, write a short YouTube search query (2-5 words) "
+    "that would find relevant video footage for this story.\n\n"
+    "RULES:\n"
+    "1. Focus on the main subject of the headline (the person, team, event or product it is about).\n"
+    "2. Drop journalist names, outlet names and filler words.\n"
+    "3. Return ONLY the search query, nothing else — no punctuation, no explanation.\n\n"
+    "Headline: {title}\n\n"
+    "Search query:"
+)
 
 
 async def extract_search_query(article_title: str, prompt=None) -> str:
     """
-    Build a YouTube search query from a headline using a per-project prompt.
+    Build a YouTube search query from a headline using the project's prompt.
 
-    ``prompt`` — optional prompt override (from projects.json). When absent,
-    falls back to the default game-title extraction (gaming project behaviour).
+    ``prompt`` — the project's prompt (projects.json → ai.search_query). When
+    absent, a topic-neutral default prompt is used.
     Returns the query string, or an empty string on failure.
     """
     _sys, _user = _prompt_parts(prompt)
-    if not _user:
-        # No project override → default gaming behaviour.
-        return await extract_game_name(article_title)
-    user_message = _render_prompt(_user, title=article_title)
+    user_message = _render_prompt(_user or _DEFAULT_SEARCH_QUERY_PROMPT, title=article_title)
     _messages = [{"role": "user", "content": user_message}]
     if _sys:
         _messages.insert(0, {"role": "system", "content": _sys})
@@ -689,7 +643,7 @@ async def translate_title_to_english(article_title: str) -> str:
         "Never use Cyrillic. Never respond in Russian. Latin letters only."
     )
     user_message = (
-        "Translate the following gaming news headline into English. "
+        "Translate the following news headline into English. "
         "Keep it concise (max 80 characters), catchy, and suitable as a YouTube video title. "
         "IMPORTANT: Your answer must be in English only. Use Latin letters only. Never use Cyrillic. "
         "Return ONLY the translated title, nothing else.\n\n"
@@ -717,8 +671,9 @@ async def generate_thumbnail_hook(article_title: str, lang: str = "ru", prompt=N
     lang: "ru" → Russian output, "en" → English output.
     Falls back to the original title on failure.
 
-    ``prompt`` — optional per-project prompt override (from projects.json),
-    may be per-language (``{"en": {...}, "ru": {...}}``).
+    ``prompt`` — the project's prompt (projects.json → ai.thumbnail_hook),
+    may be per-language (``{"en": {...}, "ru": {...}}``). Without it a
+    topic-neutral default is used.
     """
     _sys, _user = _prompt_parts(prompt, lang=lang)
     if lang == "en":
@@ -733,7 +688,7 @@ async def generate_thumbnail_hook(article_title: str, lang: str = "ru", prompt=N
         user_message = _render_prompt(_user, title=article_title)
     else:
         user_message = (
-            "You are writing text for a gaming news video thumbnail.\n"
+            "You are writing text for a news video thumbnail.\n"
             "Create a SHORT, PUNCHY caption (2–3 words) that creates curiosity or urgency "
             "and fits the topic of the news headline below.\n"
             "Rules:\n"
@@ -761,7 +716,7 @@ async def generate_thumbnail_hook(article_title: str, lang: str = "ru", prompt=N
     except ValueError:
         # Retry with even more explicit prompt
         try:
-            simple = f"Write a 2-word English gaming thumbnail caption for: {article_title}. English only, no Russian:"
+            simple = f"Write a 2-word English news thumbnail caption for: {article_title}. English only, no Russian:"
             hook = (await _call_llm_chat(
                 [{"role": "system", "content": "Reply in English only."},
                  {"role": "user", "content": simple}],
@@ -815,8 +770,9 @@ async def generate_video_script(post_text: str, article_title: str, lang: str = 
     Target: 45–60 words (~18–25 seconds spoken at natural pace).
     Analytics show videos ≤22s average 84.8% retention vs 56.9% for ≥29s.
 
-    ``prompt`` — optional per-project prompt override (from projects.json),
-    may be per-language (``{"en": {...}, "ru": {...}}``).
+    ``prompt`` — the project's prompt (projects.json → ai.video_script),
+    may be per-language (``{"en": {...}, "ru": {...}}``). Without it a
+    topic-neutral default is used.
     """
     # Strip HTML, URLs, markdown and emoji from input text
     clean_text = re.sub(r"<[^>]+>", "", post_text)
@@ -829,12 +785,12 @@ async def generate_video_script(post_text: str, article_title: str, lang: str = 
 
     if lang == "ru":
         system_content = (
-            "Ты — сценарист вирусных YouTube Shorts в нише игровых новостей."
+            "Ты — сценарист вирусных YouTube Shorts в новостной нише."
             "Твоя задача: создавать сверхдинамичные сценарии Shorts с высоким удержанием внимания."
             "Без сленга, мата и фамильярности."
         )
         user_message = (
-            "Напиши ультракороткий сценарий озвучки для игровой новости (формат Shorts/Reels) "
+            "Напиши ультракороткий сценарий озвучки для новости (формат Shorts/Reels) "
             "по методу «лестницы интереса» — 5 блоков, где вопросы НЕ произносятся вслух, а сами "
             "возникают в голове зрителя из-за того, как подана информация (недосказанность, интригующая деталь, обрыв мысли).\n\n"
             "СТРУКТУРА (строго 5 блоков, идут один за другим БЕЗ заголовков/нумерации и БЕЗ единого вопросительного знака в тексте):\n"
@@ -851,7 +807,7 @@ async def generate_video_script(post_text: str, article_title: str, lang: str = 
             "- каждый факт должен быть основан ТОЛЬКО на тексте новости\n"
             "- никакой воды, каждая фраза двигает историю вперёд и оставляет недосказанность до следующей фразы\n"
             "- Текст будет зачитан голосовым AI — пиши чёткими литературными предложениями\n"
-            "- стиль эмоциональный, как у топовых gaming Shorts каналов\n"
+            "- стиль эмоциональный, как у топовых новостных Shorts каналов\n"
             "- Блок 5 должен быть завершённым утвердительным предложением — НЕ обрывать на предлоге или союзе\n"
             "- ЗАПРЕЩЕНО: мат, сленг, грубые выражения, фамильярное обращение\n"
             "- ЗАПРЕЩЕНО начинать с избитых клише, особенно "
@@ -863,12 +819,12 @@ async def generate_video_script(post_text: str, article_title: str, lang: str = 
         )
     else:
         system_content = (
-            "You are a scriptwriter for viral YouTube Shorts in the gaming news niche. "
+            "You are a scriptwriter for viral YouTube Shorts in the news niche. "
             "Your task: create ultra-dynamic Shorts scripts with high viewer retention. "
             "No slang, no profanity, no familiar tone."
         )
         user_message = (
-            "Write an ultra-short narration script for a gaming news piece (Shorts/Reels format) "
+            "Write an ultra-short narration script for a news piece (Shorts/Reels format) "
             "using the 'curiosity ladder' method — 5 blocks where questions are NEVER spoken out loud, "
             "but arise naturally in the viewer's mind because of how the information is withheld or teased.\n\n"
             "STRUCTURE (strictly 5 blocks, run one after another, NO labels/numbering and NOT A SINGLE question mark in the text):\n"
@@ -885,7 +841,7 @@ async def generate_video_script(post_text: str, article_title: str, lang: str = 
             "- every fact must be based ONLY on the article text\n"
             "- no filler, every phrase must move the story forward and leave something unsaid until the next phrase\n"
             "- The text will be read aloud by a voice AI — write clean, literary sentences\n"
-            "- Emotional style, like top gaming Shorts channels\n"
+            "- Emotional style, like top news Shorts channels\n"
             "- Block 5 must be a COMPLETE declarative sentence — NEVER cut off on a preposition or conjunction\n"
             "- FORBIDDEN: profanity, slang, rude expressions, familiar tone\n"
             "- FORBIDDEN to open with tired clichés, especially "

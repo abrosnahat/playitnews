@@ -92,8 +92,8 @@ THREADS_ACCESS_TOKEN_RU: str = os.getenv("THREADS_ACCESS_TOKEN_RU", "")
 # get_youtube_token.py, which reads YOUTUBE_CLIENT_SECRETS from the env itself.
 # OAuth token file (auto-created by get_youtube_token.py)
 YOUTUBE_TOKEN_FILE: str = os.getenv("YOUTUBE_TOKEN_FILE", os.path.join(BASE_DIR, "youtube_token.json"))
-# Category ID: 20 = Gaming
-YOUTUBE_CATEGORY_ID: str = os.getenv("YOUTUBE_CATEGORY_ID", "20")
+# YouTube video category. 17 = Sports (UFC/MMA); 20 = Gaming; 25 = News & Politics.
+YOUTUBE_CATEGORY_ID: str = os.getenv("YOUTUBE_CATEGORY_ID", "17")
 
 # YouTube — Russian channel (separate Google account / channel)
 # Run get_youtube_token.py once logged in as the RU account, then point this variable at the saved token.
@@ -126,12 +126,28 @@ def setup_dirs() -> None:
 # ---------------------------------------------------------------------------
 # Multi-project configuration
 # ---------------------------------------------------------------------------
-# Each "project" (gaming / ufc / movies …) has its own news source and its own
+# Each "project" (ufc / … ) has its own news source, AI prompts and its own
 # set of social platforms. The structure lives in projects.json; secrets stay
 # in environment variables (projects.json only references their names / paths).
 
 PROJECTS_FILE: str = os.path.join(BASE_DIR, "projects.json")
-DEFAULT_PROJECT: str = "gaming"
+# Used only when projects.json is missing/malformed or names a project that
+# doesn't exist. Legacy DB rows tagged with an unknown project (e.g. the old
+# 'gaming' project) are treated as belonging to the default project.
+DEFAULT_PROJECT: str = "ufc"
+
+# AI prompt keys every project is expected to define under ``ai`` in
+# projects.json. The built-in prompts in ai_adapter.py are topic-neutral
+# fallbacks only — niche wording (UFC, …) must live in the project config.
+# ``post_text_threads`` and ``entity_queries`` are optional, ``relevance`` is
+# opt-in (no filtering when absent).
+REQUIRED_AI_PROMPTS: tuple[str, ...] = (
+    "post_text_en",
+    "post_text_ru",
+    "video_script",
+    "thumbnail_hook",
+    "search_query",
+)
 
 
 def _load_projects() -> tuple[dict, str]:
@@ -255,6 +271,41 @@ def project_ai(project: str | None, key: str, default=None):
     ai = (get_project(project).get("ai") or {})
     val = ai.get(key)
     return val if val is not None else default
+
+
+def missing_ai_prompts(project: str | None) -> list[str]:
+    """Return the REQUIRED_AI_PROMPTS keys a project has not defined.
+
+    A key counts as defined when ``ai.<key>`` is a non-empty string or an object
+    that resolves to a user prompt for every language (``en`` / ``ru``) where
+    a per-language mapping is used. Callers log the result at startup so a
+    project silently running on the neutral built-in prompts is noticed.
+    """
+    ai = (get_project(project).get("ai") or {})
+    missing: list[str] = []
+    for key in REQUIRED_AI_PROMPTS:
+        val = ai.get(key)
+        if isinstance(val, str) and val.strip():
+            continue
+        if isinstance(val, dict):
+            if "en" in val or "ru" in val:
+                if all(_has_user_prompt(val.get(lang)) for lang in ("en", "ru")):
+                    continue
+                missing.append(f"{key} ({'/'.join(l for l in ('en', 'ru') if not _has_user_prompt(val.get(l)))})")
+                continue
+            if _has_user_prompt(val):
+                continue
+        missing.append(key)
+    return missing
+
+
+def _has_user_prompt(val) -> bool:
+    if isinstance(val, str):
+        return bool(val.strip())
+    if isinstance(val, dict):
+        user = val.get("user")
+        return isinstance(user, str) and bool(user.strip())
+    return False
 
 
 

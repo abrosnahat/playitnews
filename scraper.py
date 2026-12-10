@@ -1,3 +1,15 @@
+"""
+Shared scraping helpers used by every project source (see sources.py).
+
+  * ``Article`` dataclass — what a source's ``scrape_article`` returns.
+  * ``fetch`` — HTTP GET with the shared UA / SSL context.
+  * ``download_images`` — dedup + download article images into images/.
+  * ``download_videos`` — article embeds → local mp4: HLS streams
+    (playground.ru / championat), VK iframes and YouTube embeds via yt-dlp.
+
+``scrape_article`` here is the legacy generic article parser; project-specific
+parsing lives in ``sources.py``.
+"""
 import asyncio
 import json
 import logging
@@ -51,7 +63,12 @@ async def fetch(session: aiohttp.ClientSession, url: str) -> Optional[str]:
 
 
 async def scrape_article(session: aiohttp.ClientSession, url: str) -> Optional[Article]:
-    """Scrape full article content and image URLs."""
+    """Generic article scraper (legacy playground.ru layout + common fallbacks).
+
+    Project sources in ``sources.py`` have their own, site-specific
+    ``scrape_article``; callers should go through ``sources.get_source(...)``
+    rather than calling this directly.
+    """
     html = await fetch(session, url)
     if not html:
         return None

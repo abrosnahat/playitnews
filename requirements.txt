@@ -1,6 +1,8 @@
 python-telegram-bot[job-queue]==21.9
 flask>=3.0.0
 aiohttp>=3.9.0
+yarl>=1.9.0              # imported directly by instagram_publisher.py (also pulled in by aiohttp)
+httpx>=0.27.0            # imported directly by video_generator.py (also pulled in by python-telegram-bot)
 certifi>=2024.0.0
 beautifulsoup4>=4.12.0
 lxml>=5.1.0
@@ -11,5 +13,9 @@ yt-dlp-ejs>=0.8.0
 edge-tts>=6.1.9
 # Optional: required only when TTS_BACKEND=gemini
 google-genai>=2.25.0
+# YouTube Data API v3 (youtube_publisher.py, get_youtube_token.py)
+google-api-python-client>=2.100.0
+google-auth-oauthlib>=1.2.0
 Pillow>=10.0.0
 opencv-python-headless>=4.9.0
+numpy>=1.26.0            # used with cv2 in video_generator.py (smart frame matching)

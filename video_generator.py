@@ -2,9 +2,10 @@
 Video generation for TikTok / Reels / Shorts.
 
 Pipeline:
-  AI script → edge-tts voice + VTT subtitles → collect media (article images
-  + YouTube gameplay clips + Pixabay stock fill) → ffmpeg slideshow + audio
-  + burned-in subtitles → mp4
+  AI script → TTS voice (edge-tts / Gemini TTS) + word-level subtitles →
+  collect footage (article video, local FOOTAGE DATABASE scene-matched to the
+  script, or YouTube search clips + Pixabay stock fill) → ffmpeg slideshow +
+  audio + burned-in subtitles → mp4
 
 Output: 1080 × 1920 portrait video (~18–25 s target for max retention.
 """
@@ -35,6 +36,7 @@ from dotenv import load_dotenv
 load_dotenv()
 
 import scraper as _scraper
+import sources as _sources
 import ai_adapter
 import config as _config
 from config import VIDEOS_DIR, YT_CLIP_SKIP, YT_MAX_FILESIZE
@@ -44,6 +46,12 @@ import gemini_keys
 MUSIC_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "music")
 
 logger = logging.getLogger(__name__)
+
+
+def _article_source(post: dict):
+    """Per-project news source (sources.py) used to re-scrape a post's article."""
+    return _sources.get_source(_config.get_project(post.get("project")).get("source"))
+
 
 VID_W = 1080
 VID_H = 1920
@@ -69,7 +77,7 @@ TTS_PITCH    = "-3Hz"   # Slightly lower pitch → warmer tone
 # complete WAV files (24 kHz mono 16-bit) with a RIFF header.
 #
 # All 30 voices are language-agnostic; the model detects the transcript
-# language automatically. Recommended picks for gaming-news shorts:
+# language automatically. Recommended picks for news shorts:
 #   EN — Schedar (even/dj), Kore (firm), Puck (upbeat)
 #   RU — Kore (neutral), Schedar (even), Sulafat (warm)
 # ---------------------------------------------------------------------------
@@ -208,7 +216,7 @@ GEMINI_TTS_VOICE_RU  = os.getenv("GEMINI_TTS_VOICE_RU",  "Kore")
 # Gemini 3.8 TTS: the text is a verbatim transcript, so these are passed as
 # `speech_metadata.style` (turn-level delivery), not prepended to the text.
 _GEMINI_DIR_EN = (
-    "lively, energetic and conversational, like a gaming blogger recording a "
+    "lively, energetic and conversational, like a sports news blogger recording a "
     "TikTok or Reels video for friends, quick punchy pace of about 150 words "
     "per minute, genuine excitement and curiosity, natural pitch variation, "
     "emphasis on key words, casual and spontaneous, clean crisp delivery "
@@ -216,7 +224,7 @@ _GEMINI_DIR_EN = (
     "sentences, continuous tight flow"
 )
 _GEMINI_DIR_RU = (
-    "lively, energetic and conversational, like a gaming blogger recording a "
+    "lively, energetic and conversational, like a sports news blogger recording a "
     "TikTok or Reels video for friends, quick punchy pace of about 130 words "
     "per minute, genuine excitement and curiosity, natural pitch variation, "
     "emphasis on key words, casual and spontaneous, clean crisp delivery "
@@ -248,9 +256,9 @@ def _compress_silences(wav_path: str, max_pause: float = 0.2) -> None:
 
 # Optional call-to-action appended to the narration (opt-in via UI checkbox).
 # Drives viewers from Shorts/Reels to the Telegram channels. The hook is the
-# "full game trailer" — something the short clip doesn't fully show.
-CTA_PHRASE    = "Full trailer is in our Telegram, link in bio!"
-CTA_PHRASE_RU = "Полный трейлер в нашем Telegram канале, ссылка в профиле!"
+# "full story" — something the short clip doesn't fully cover.
+CTA_PHRASE    = "Full story is in our Telegram, link in bio!"
+CTA_PHRASE_RU = "Подробности в нашем Telegram канале, ссылка в профиле!"
 
 # Opening hook card: a big headline (2–4 words, from the thumbnail-hook prompt)
 # burned over the first HOOK_CARD_SEC seconds of the video. Gives the viewer a
@@ -1110,7 +1118,9 @@ def _run_whisper_sync(
 # Russian TTS text pre-processing — transliterate English brands/terms
 # ---------------------------------------------------------------------------
 
-# Common gaming brands and terms → Russian phonetic spelling.
+# English brands and terms → Russian phonetic spelling (the list is a legacy
+# gaming-era table; entries only fire when the term actually occurs, so it is
+# harmless for other topics — extend with niche terms as needed).
 # Order inside the list doesn't matter — at compile time keys are sorted by
 # length DESC so longer phrases match before their substrings
 # (e.g. "Epic Games Store" before "Epic Games" before "Epic").
@@ -1363,7 +1373,7 @@ _RU_BRAND_LOOKUP = {k.lower(): v for k, v in _RU_BRAND_MAP}
 
 
 def _transliterate_for_ru_tts(text: str) -> str:
-    """Replace English gaming brands/terms with Russian phonetic spelling."""
+    """Replace English brands/terms (``_RU_BRAND_MAP``) with Russian phonetic spelling."""
     def _replace(m: re.Match) -> str:
         return _RU_BRAND_LOOKUP.get(m.group(0).lower(), m.group(0))
     return _RU_BRAND_RE.sub(_replace, text)
@@ -1651,7 +1661,7 @@ async def _synthesize_voice(
 
 
 # ---------------------------------------------------------------------------
-# YouTube gameplay footage via yt-dlp
+# YouTube footage via yt-dlp
 # ---------------------------------------------------------------------------
 
 async def _download_multiple_yt_videos(
@@ -3082,7 +3092,7 @@ async def _assemble_video(
 # Public entry point
 # ---------------------------------------------------------------------------
 
-async def fetch_gameplay_clips(
+async def fetch_footage_clips(
     post: dict,
     search_query: str,
     yt_skip: int = 0,
@@ -3130,13 +3140,13 @@ async def fetch_gameplay_clips(
     if not user_query and not source_videos and post.get("article_url"):
         try:
             async with aiohttp.ClientSession() as _sess:
-                article = await _scraper.scrape_article(_sess, post["article_url"])
+                article = await _article_source(post).scrape_article(_sess, post["article_url"])
                 if article and article.pg_embeds:
-                    # Try Playground HLS download first — collect ALL HLS videos
+                    # Try the article's own embedded videos first (HLS / VK) — collect ALL of them
                     _, hls_paths = await _scraper.download_videos(_sess, article.pg_embeds)
                     if hls_paths:
                         source_videos = hls_paths
-                        logger.info("Downloaded %d article Playground video(s)", len(source_videos))
+                        logger.info("Downloaded %d article embedded video(s)", len(source_videos))
                     else:
                         # Fall back to first YouTube embed in the article
                         yt_embeds = [e for e in article.pg_embeds if e["type"] == "youtube"]
@@ -3408,7 +3418,7 @@ async def create_short_video(
     Args:
         post:              DB post dict (needs id, image_paths, article_title).
         script:            Pre-generated narration (~60–70 words, plain text).
-        search_query:      Keywords for YouTube gameplay clip search.
+        search_query:      Keywords for the YouTube footage search.
         lang:              'en' for English TTS, 'ru' for Russian TTS.
         prefetched_clips:  Already-downloaded clip paths to reuse (skip download).
         include_article_images: If True, append article still images after the
@@ -3451,7 +3461,7 @@ async def create_short_video(
         else:
             article_images = []
 
-        # Article videos (Playground HLS downloaded at scrape time) — same check
+        # Article videos (HLS / VK embeds downloaded at scrape time) — same check
         article_videos = [p for p in post.get("video_paths", []) if os.path.exists(p)]
 
         # Re-fetch from source if any stored files are missing on disk
@@ -3463,7 +3473,7 @@ async def create_short_video(
                 logger.info("Re-downloading article media from %s", article_url)
                 try:
                     async with aiohttp.ClientSession() as _sess:
-                        article = await _scraper.scrape_article(_sess, article_url)
+                        article = await _article_source(post).scrape_article(_sess, article_url)
                         if article:
                             if include_article_images and article.image_urls and not article_images:
                                 article_images = await _scraper.download_images(_sess, article.image_urls)
@@ -3478,7 +3488,7 @@ async def create_short_video(
             else:
                 logger.info("No article_url in post — cannot re-fetch media")
 
-        # 3. Media collection: article videos first, then YouTube gameplay clips
+        # 3. Media collection: footage DB → article videos → YouTube search clips
 
         # ── Priority 0: local footage DB (scene-matched, per-language plan) ──
         fdb_clips: list[str] | None = None
@@ -3494,8 +3504,8 @@ async def create_short_video(
             except Exception as exc:
                 logger.warning("[FOOTAGE] matching failed — falling back to YouTube: %s", exc)
 
-        # ── Primary: article videos (Playground HLS) ─────────────────────────
-        # ── Secondary: YouTube gameplay footage ──────────────────────────────
+        # ── Primary: article videos (HLS / VK embeds downloaded at scrape time) ──
+        # ── Secondary: YouTube search footage ────────────────────────────────
         if fdb_clips:
             all_clips = fdb_clips
         elif prefetched_clips is not None:

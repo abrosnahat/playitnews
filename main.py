@@ -24,12 +24,13 @@ from telegram.ext import Application
 from telegram.request import HTTPXRequest
 
 import database as db
-from ai_adapter import adapt_article, adapt_article_ru, is_gaming_related
+from ai_adapter import adapt_article, adapt_article_ru, is_relevant
 from bot import error_handler, send_admin_notification
 from config import (
     AUTO_APPROVE_TELEGRAM,
     AUTO_PUBLISH_THREADS,
     CHECK_INTERVAL_MINUTES,
+    DEFAULT_PROJECT,
     FOOTAGE_UPDATE_HOURS,
     TELEGRAM_BOT_TOKEN,
     TELEGRAM_ADMIN_CHAT_ID,
@@ -42,6 +43,7 @@ from config import (
     THREADS_ACCESS_TOKEN_RU,
     WEBAPP_LOCAL_URL,
     get_project,
+    missing_ai_prompts,
     platform_credentials,
     project_ai,
     project_names,
@@ -134,7 +136,7 @@ async def _auto_publish_threads(post_id: int, project_name: str) -> None:
 # ---------------------------------------------------------------------------
 
 async def process_article(app: Application, article_url: str, article_title: str,
-                          project_name: str = "gaming") -> None:
+                          project_name: str = DEFAULT_PROJECT) -> None:
     """Full pipeline for a single new article."""
     logger.info("Обрабатываем статью [%s]: %s", project_name, article_url)
 
@@ -149,7 +151,7 @@ async def process_article(app: Application, article_url: str, article_title: str
         image_paths = await download_images(session, article.image_urls)
         logger.info("Скачано картинок: %d  [%s]", len(image_paths), article_url)
 
-        # Download videos (playground HLS) and collect YouTube links
+        # Download videos (article HLS / VK embeds) and collect YouTube links
         youtube_urls, video_paths = await download_videos(session, article.pg_embeds)
         if video_paths:
             logger.info("Скачано видео: %d  [%s]", len(video_paths), article_url)
@@ -197,7 +199,7 @@ async def process_article(app: Application, article_url: str, article_title: str
         await _auto_publish_threads(post_id, project_name)
 
 
-async def check_news(app: Application, project_name: str = "gaming") -> None:
+async def check_news(app: Application, project_name: str = DEFAULT_PROJECT) -> None:
     """Check a single project's news source for new articles."""
     proj = get_project(project_name)
     source = get_source(proj.get("source"))
@@ -207,12 +209,13 @@ async def check_news(app: Application, project_name: str = "gaming") -> None:
             articles = await source.get_latest_links(session)
 
         new_count = 0
-        # Relevance filter is driven by projects.json → ai.relevance. When no
-        # config is present, only the default gaming project filters (legacy
-        # behaviour); other topic-specific sources are already on-topic.
+        # Relevance filter is opt-in via projects.json → ai.relevance (a prompt
+        # string, or {"enabled": bool, "system", "user", "keywords"}). Without
+        # it every article from the source is processed — topic-specific
+        # sources are already on-topic.
         relevance = project_ai(project_name, "relevance")
         if relevance is None:
-            do_relevance = (project_name == "gaming")
+            do_relevance = False
         elif isinstance(relevance, dict):
             do_relevance = bool(relevance.get("enabled", True))
         else:
@@ -221,13 +224,13 @@ async def check_news(app: Application, project_name: str = "gaming") -> None:
             if db.is_article_seen(art["url"]):
                 continue
             # AI relevance check (if enabled for this project).
-            if do_relevance and not await is_gaming_related(art["title"], prompt=relevance):
+            if do_relevance and not await is_relevant(art["title"], prompt=relevance):
                 logger.info("AI: не по теме проекта, пропускаем: %s", art["title"])
                 db.mark_article_seen(art["url"], art["title"], project_name)
                 continue
             new_count += 1
             await process_article(app, art["url"], art["title"], project_name)
-            # Small delay between articles to avoid hammering the site or Claude
+            # Small delay between articles to avoid hammering the site or the LLM API
             await asyncio.sleep(3)
 
         logger.info("Проверка '%s' завершена. Новых статей: %d", project_name, new_count)
@@ -240,7 +243,7 @@ async def check_news(app: Application, project_name: str = "gaming") -> None:
 # ---------------------------------------------------------------------------
 
 async def job_check_news(context) -> None:
-    project_name = context.job.data if context.job and context.job.data else "gaming"
+    project_name = context.job.data if context.job and context.job.data else DEFAULT_PROJECT
     await check_news(context.application, project_name)
 
 
@@ -341,9 +344,16 @@ def main() -> None:
 
     # On startup: schedule one repeating news-check per project, each with its
     # own interval (falls back to the global CHECK_INTERVAL_MINUTES).
-    names = project_names() or ["gaming"]
+    names = project_names() or [DEFAULT_PROJECT]
     for offset, name in enumerate(names):
         proj = get_project(name)
+        missing = missing_ai_prompts(name)
+        if missing:
+            logger.warning(
+                "Проект '%s': в projects.json не заданы AI-промпты %s — "
+                "используются нейтральные встроенные промпты без тематики проекта",
+                name, ", ".join(missing),
+            )
         try:
             interval_min = int(proj.get("check_interval_minutes", CHECK_INTERVAL_MINUTES))
         except (TypeError, ValueError):
