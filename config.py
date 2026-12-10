@@ -6,17 +6,19 @@ load_dotenv()
 
 # Telegram
 TELEGRAM_BOT_TOKEN: str = os.getenv("TELEGRAM_BOT_TOKEN", "")
-TELEGRAM_CHANNEL_ID: str = os.getenv("TELEGRAM_CHANNEL_ID", "@playitnews")
-TELEGRAM_SECOND_CHANNEL_ID: str = os.getenv("TELEGRAM_SECOND_CHANNEL_ID", "@readitgames")
+# Publishing channels are configured per project in projects.json
+# (platforms.telegram-en / telegram-ru → "channel").
 TELEGRAM_ADMIN_CHAT_ID: int = int(os.getenv("TELEGRAM_ADMIN_CHAT_ID", "0"))
 
 # --- Local Bot API server (optional) ---
 # Telegram's official cloud Bot API caps uploads at 50 MB. Running your own
 # `telegram-bot-api` server (https://github.com/tdlib/telegram-bot-api) raises
 # that limit to 2000 MB. To enable:
-#   1) Get api_id / api_hash on https://my.telegram.org/apps
+#   1) Get api_id / api_hash on https://my.telegram.org/apps and put them
+#      into .env as TELEGRAM_API_ID / TELEGRAM_API_HASH (read by the
+#      start_tg_api.* launcher scripts only, not by Python code)
 #   2) Run: telegram-bot-api --local --api-id=XXXX --api-hash=YYYY --dir=/tmp/tgbotapi
-#      (or use ./start_tg_api.sh — see start.sh)
+#      (or use ./start_tg_api.sh / start_tg_api.ps1 — see start.sh / start.ps1)
 #   3) One-time switch the bot from cloud to local:
 #        curl https://api.telegram.org/bot<TOKEN>/logOut
 #   4) Set TELEGRAM_LOCAL_API_URL in .env (default below points at localhost).
@@ -33,10 +35,6 @@ TELEGRAM_LOCAL_MODE: bool = bool(TELEGRAM_LOCAL_API_URL)
 
 # Telegram upload size cap. 50 MB on cloud, 2000 MB on local Bot API server.
 TG_MAX_BYTES: int = (2000 if TELEGRAM_LOCAL_MODE else 50) * 1024 * 1024
-
-# Credentials for the local Bot API server itself (not the bot token).
-TELEGRAM_API_ID: str = os.getenv("TELEGRAM_API_ID", "")
-TELEGRAM_API_HASH: str = os.getenv("TELEGRAM_API_HASH", "")
 
 # Google Gemini API (https://aistudio.google.com/apikey)
 GEMINI_API_KEY: str = os.getenv("GEMINI_API_KEY", "")
@@ -90,8 +88,8 @@ THREADS_USER_ID_RU: str = os.getenv("THREADS_USER_ID_RU", "")
 THREADS_ACCESS_TOKEN_RU: str = os.getenv("THREADS_ACCESS_TOKEN_RU", "")
 
 # YouTube Data API v3
-# client_secrets.json path (downloaded from Google Cloud Console)
-YOUTUBE_CLIENT_SECRETS: str = os.getenv("YOUTUBE_CLIENT_SECRETS", os.path.join(BASE_DIR, "client_secrets.json"))
+# client_secrets.json (downloaded from Google Cloud Console) is only needed by
+# get_youtube_token.py, which reads YOUTUBE_CLIENT_SECRETS from the env itself.
 # OAuth token file (auto-created by get_youtube_token.py)
 YOUTUBE_TOKEN_FILE: str = os.getenv("YOUTUBE_TOKEN_FILE", os.path.join(BASE_DIR, "youtube_token.json"))
 # Category ID: 20 = Gaming
@@ -111,20 +109,8 @@ VK_API_VERSION: str = os.getenv("VK_API_VERSION", "5.199")
 # Публиковать ли запись с клипом на стене сообщества после загрузки (1 — да, 0 — нет).
 VK_WALLPOST: bool = os.getenv("VK_WALLPOST", "1") == "1"
 
-# Source
-NEWS_URL = "https://www.playground.ru/news"
-
-# --- Content filtering ---
-# Skip articles whose URL path contains any of these segments.
-# Covers entire categories (movies, trailers, etc.).
-BLOCKED_URL_CATEGORIES: list[str] = [
-    "/news/movies/",
-]
-
 # Video generation — YouTube clip settings
-YT_CLIP_DURATION: int = int(os.getenv("YT_CLIP_DURATION", "8"))    # seconds per clip
 YT_CLIP_SKIP: int = int(os.getenv("YT_CLIP_SKIP", "5"))            # skip intro seconds
-YT_MAX_CLIPS: int = int(os.getenv("YT_MAX_CLIPS", "5"))             # max clips to download
 YT_MAX_FILESIZE: int = int(os.getenv("YT_MAX_FILESIZE", "1500"))      # MB per clip (yt-dlp limit)
 
 # FOOTAGE DATABASE — автоподкачка новых Shorts (часы между проверками; 0 = откл.)

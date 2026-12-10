@@ -34,8 +34,6 @@ import fighter_facts
 import config
 from config import (
     TELEGRAM_BOT_TOKEN,
-    TELEGRAM_CHANNEL_ID,
-    TELEGRAM_SECOND_CHANNEL_ID,
     TELEGRAM_LOCAL_API_URL,
     TELEGRAM_LOCAL_API_FILE_URL,
     TELEGRAM_LOCAL_MODE,
@@ -223,11 +221,6 @@ def _transcode_to_h264(src: str, max_mb: int = 45) -> str:
                    src, result.returncode,
                    result.stderr[-500:].decode(errors="ignore") if result.stderr else "")
     return src
-
-
-def _compress_for_tg(src: str) -> str:
-    """Backward-compat alias: H.264 transcode that also targets the 50 MB cap."""
-    return _transcode_to_h264(src, max_mb=45)
 
 
 def _prepare_videos_for_tg(raw_paths: list, post_id: int | None = None) -> list:
@@ -672,18 +665,12 @@ async def _do_publish_telegram(post_id: int) -> None:
     raw_videos = [p for p in post.get("video_paths", []) if os.path.exists(p)]
     videos     = _prepare_videos_for_tg(raw_videos, post_id=post_id)
 
-    # Resolve Telegram channels from the project config. The default gaming
-    # project keeps using the proven global env channels; other projects
-    # publish strictly to their own configured channels (and skip the step
-    # entirely when no channel is configured).
+    # Resolve Telegram channels from the project config; the step is skipped
+    # entirely when a project has no channel configured.
     en_cr = platform_credentials(project, "telegram-en")
     ru_cr = platform_credentials(project, "telegram-ru")
-    if project == "gaming":
-        en_channel = TELEGRAM_CHANNEL_ID
-        ru_channel = TELEGRAM_SECOND_CHANNEL_ID
-    else:
-        en_channel = en_cr.get("channel") or ""
-        ru_channel = ru_cr.get("channel") or ""
+    en_channel = en_cr.get("channel") or ""
+    ru_channel = ru_cr.get("channel") or ""
     en_footer = en_cr.get("footer") or "@playitgamesnews"
     ru_footer = ru_cr.get("footer") or "@readitgames"
 
@@ -948,10 +935,7 @@ async def _do_republish_ru(post_id: int) -> None:
     raw_videos = [p for p in post.get("video_paths", []) if os.path.exists(p)]
     videos = _prepare_videos_for_tg(raw_videos, post_id=post_id)
     ru_cr = platform_credentials(project, "telegram-ru")
-    if project == "gaming":
-        ru_channel = TELEGRAM_SECOND_CHANNEL_ID
-    else:
-        ru_channel = ru_cr.get("channel") or ""
+    ru_channel = ru_cr.get("channel") or ""
     ru_footer = ru_cr.get("footer") or "@readitgames"
     if not ru_channel:
         raise ValueError(f"No Telegram RU channel configured for project '{project}'")
@@ -971,10 +955,7 @@ async def _do_republish_en(post_id: int) -> None:
     raw_videos = [p for p in post.get("video_paths", []) if os.path.exists(p)]
     videos = _prepare_videos_for_tg(raw_videos, post_id=post_id)
     en_cr = platform_credentials(project, "telegram-en")
-    if project == "gaming":
-        en_channel = TELEGRAM_CHANNEL_ID
-    else:
-        en_channel = en_cr.get("channel") or ""
+    en_channel = en_cr.get("channel") or ""
     en_footer = en_cr.get("footer") or "@playitgamesnews"
     if not en_channel:
         raise ValueError(f"No Telegram EN channel configured for project '{project}'")
@@ -1573,9 +1554,8 @@ def api_generate_video(post_id: int):
 
     with _tasks_lock:
         if post_id in _task_queues:
-            # Check if the queue has a sentinel already (task finished but not cleaned up)
-            q_existing = _task_queues[post_id]
-            # Drain to see if it's stale (has None sentinel or items but no active thread)
+            # A queue may linger after its worker thread finished without
+            # cleanup — treat it as stale if the thread is gone.
             active_threads = {t.name for t in threading.enumerate()}
             if f"vidgen-{post_id}" not in active_threads:
                 # Thread is gone — stale queue, remove it

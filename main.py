@@ -25,7 +25,7 @@ from telegram.request import HTTPXRequest
 
 import database as db
 from ai_adapter import adapt_article, adapt_article_ru, is_gaming_related
-from bot import build_handlers, error_handler, send_admin_notification
+from bot import error_handler, send_admin_notification
 from config import (
     AUTO_APPROVE_TELEGRAM,
     AUTO_PUBLISH_THREADS,
@@ -333,9 +333,8 @@ def main() -> None:
         logger.info("Telegram: local Bot API server at %s", TELEGRAM_LOCAL_API_URL)
     app = app.build()
 
-    # Register Telegram bot handlers
-    for handler in build_handlers():
-        app.add_handler(handler)
+    # The bot is notification-only: no update handlers, Application is kept
+    # alive for its JobQueue.
     app.add_error_handler(error_handler)
 
     job_queue = app.job_queue

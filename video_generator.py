@@ -21,15 +21,11 @@ import random
 import re
 import shutil
 import subprocess
-import sys
 import tempfile
 import uuid
 from typing import Optional
 
-import ssl
-
 import aiohttp
-import certifi
 from dotenv import load_dotenv
 
 # Load .env BEFORE the module-level os.getenv() calls below.
@@ -46,9 +42,6 @@ import gemini_keys
 
 # Directory with royalty-free background music tracks (mp3/wav/flac/ogg/m4a)
 MUSIC_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "music")
-
-# Use certifi CA bundle — same fix as scraper.py prevents SSL errors on macOS
-SSL_CONTEXT = ssl.create_default_context(cafile=certifi.where())
 
 logger = logging.getLogger(__name__)
 
@@ -946,15 +939,7 @@ def _detect_word_boundaries_from_audio(
     for cfg in CONFIGS:
         silences = _run_silencedetect(cfg)
         # Count speech segments across all sentence windows
-        n_segs = sum(
-            len(_speech_segs(silences, ts, te))
-            for ts, te, txt in sentence_cues
-            for _ in [None]          # dummy loop to use ts/te
-        )
-        # Recount properly
-        n_segs = 0
-        for ts, te, txt in sentence_cues:
-            n_segs += len(_speech_segs(silences, ts, te))
+        n_segs = sum(len(_speech_segs(silences, ts, te)) for ts, te, _ in sentence_cues)
 
         score = -(abs(n_segs - total_words))   # closer to total_words = better
         if score > best_score:
@@ -1910,7 +1895,7 @@ async def _fetch_yt_transcript_cues(
             "-o", out_tmpl,
             video_url,
         ]
-        ok = await _run_async(args, timeout=90)
+        await _run_async(args, timeout=90)
         vtt_files = [f for f in os.listdir(sub_dir) if f.endswith(".vtt")]
         if vtt_files:
             cues = _parse_vtt_cues(os.path.join(sub_dir, vtt_files[0]))

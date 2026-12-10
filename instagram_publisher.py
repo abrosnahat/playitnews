@@ -46,8 +46,6 @@ import github_uploader
 from config import (
     INSTAGRAM_ACCESS_TOKEN,
     INSTAGRAM_USER_ID,
-    INSTAGRAM_ACCESS_TOKEN_RU,
-    INSTAGRAM_USER_ID_RU,
 )
 
 logger = logging.getLogger(__name__)
@@ -98,12 +96,6 @@ def _jsdelivr_to_raw(url: str) -> str:
         return url
     branch, _, path = after.partition("/")
     return f"https://raw.githubusercontent.com/{owner_repo}/{branch}/{path}"
-
-
-
-async def _aiohttp_session() -> aiohttp.ClientSession:  # type: ignore[override]
-    """Legacy alias kept for backward import compatibility (unused internally now)."""
-    return _make_session()
 
 
 class _IGClientSession(aiohttp.ClientSession):
@@ -331,16 +323,6 @@ def _optimize_for_instagram(src_path: str) -> str:
         try: os.remove(tmp_path)
         except OSError: pass
         return src_path
-
-
-def is_configured() -> bool:
-    """Return True if English Instagram credentials are set."""
-    return bool(INSTAGRAM_USER_ID and INSTAGRAM_ACCESS_TOKEN)
-
-
-def is_configured_ru() -> bool:
-    """Return True if Russian Instagram credentials are set."""
-    return bool(INSTAGRAM_USER_ID_RU and INSTAGRAM_ACCESS_TOKEN_RU)
 
 
 async def publish_reel(

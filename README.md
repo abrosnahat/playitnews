@@ -6,10 +6,9 @@ subtitles, and publishes everything across Telegram, Instagram, YouTube and
 VK — with every post gated behind a human approval step in a local web
 dashboard.
 
-The pipeline is **multi-project**: each project (currently `gaming` — branded
-*WatchItNews*, movies/TV series news — and `ufc` — MMA/UFC news) has its own
-news source, its own AI prompts, and its own set of social-media targets, all
-declared in [projects.json](projects.json).
+The pipeline is **multi-project**: each project (currently `ufc` — MMA/UFC news
+from fighttime.ru) has its own news source, its own AI prompts, and its own set
+of social-media targets, all declared in [projects.json](projects.json).
 
 ---
 
@@ -52,8 +51,8 @@ declared in [projects.json](projects.json).
 ### Core modules
 | File | Responsibility |
 | --- | --- |
-| [sources.py](sources.py) | Pluggable per-project news sources (`playground`, `playground_movies`, `fighttime`) — each exposes `get_latest_links` / `scrape_article`. |
-| [scraper.py](scraper.py) | playground.ru parsing, image download, HLS/YouTube-embed video download (`yt-dlp`). |
+| [sources.py](sources.py) | Pluggable per-project news sources (currently `fighttime`) — each exposes `get_latest_links` / `scrape_article`. |
+| [scraper.py](scraper.py) | Shared article/HTML helpers, image download, HLS/YouTube/VK-embed video download (`yt-dlp`). |
 | [ai_adapter.py](ai_adapter.py) | All LLM calls — translation/adaptation, relevance filter, search-query extraction, thumbnail hook text, video scripts. Calls the Google Gemini/Gemma API; per-project prompt overrides come from `projects.json`. |
 | [gemini_keys.py](gemini_keys.py) | Rotates across multiple `GEMINI_API_KEY_N` keys on 429/quota errors, persists the active key across the `main.py`/`webapp.py` processes. |
 | [bot.py](bot.py) | Telegram — sends admin notifications with a link to the dashboard (no inline moderation buttons). |
@@ -62,7 +61,6 @@ declared in [projects.json](projects.json).
 | [projects.json](projects.json) | Per-project source, check interval, platform credentials/labels, and AI prompt overrides. |
 | [video_generator.py](video_generator.py) | Builds the short video: TTS, subtitles, clip selection/ordering, project-specific overlays, final ffmpeg assembly. |
 | [thumbnail_generator.py](thumbnail_generator.py) | Renders the YouTube thumbnail (hook text over a frame). |
-| [analyze_video.py](analyze_video.py) | Clip scoring/selection helpers (scene-change + text-overlay detection) used by `video_generator.py`. |
 | [instagram_publisher.py](instagram_publisher.py) | Instagram Graph API — Reels publishing. |
 | [youtube_publisher.py](youtube_publisher.py) | YouTube Data API v3 upload (Shorts). |
 | [vk_publisher.py](vk_publisher.py) | VK API — Clips upload + optional wall post. |
@@ -109,7 +107,7 @@ reference credentials by env-var name (`user_id_env`, `token_env`,
 - **VK API**: `VK_ACCESS_TOKEN` with `video` scope + `VK_GROUP_ID`. Helper: `get_vk_token.py`.
 
 ### 5. Configure `.env`
-There is no `.env.example` in this repo — create `.env` in the project root and fill in the variables referenced in [config.py](config.py): Telegram tokens/IDs, `GEMINI_API_KEY` (+ platform credentials above), plus optional tuning knobs (`CHECK_INTERVAL_MINUTES`, `YT_CLIP_DURATION`, `YT_CLIP_SKIP`, `YT_MAX_CLIPS`, `YT_MAX_FILESIZE`, `PIXABAY_API_KEY`, `SMART_FRAME_MATCH`, `TTS_BACKEND`, `TTS_PODCAST_POLISH`, etc. — see comments in `config.py` / `video_generator.py`).
+There is no `.env.example` in this repo — create `.env` in the project root and fill in the variables referenced in [config.py](config.py): Telegram tokens/IDs, `GEMINI_API_KEY` (+ platform credentials above), plus optional tuning knobs (`CHECK_INTERVAL_MINUTES`, `YT_CLIP_SKIP`, `YT_MAX_FILESIZE`, `PIXABAY_API_KEY`, `SMART_FRAME_MATCH`, `TTS_BACKEND`, `TTS_PODCAST_POLISH`, etc. — see comments in `config.py` / `video_generator.py`).
 
 ### 6. Configure `projects.json`
 Add/edit a project block: `title`, `source` (a key from `sources.py`'s
@@ -159,7 +157,6 @@ approval/editing/publishing all happens in the dashboard.
 - **Multi-project**: never hardcode project-specific values (channel names, prompts, credentials) in code — add them to `projects.json` / `.env` and read them via `config.py`.
 - **SQLite schema changes**: add migrations carefully in `database.py`; `data.db` is shared with the running service.
 - Russian comments/log messages are common in this codebase — keep them when editing nearby code unless asked otherwise.
-- `bot.py.bak` is a manual backup; do not edit.
 
 ## Things to avoid
 

@@ -251,7 +251,7 @@ async def adapt_article_ru(title: str, body: str, prompt=None) -> str:
     ]
 
     try:
-        content = await _call_llm_chat(messages, num_predict=8000, num_ctx=4096, timeout=300)
+        content = await _call_llm_chat(messages, num_predict=8000, timeout=300)
         post_text = _trim_post_text(_sanitize_telegram_html(_md_to_html(content)))
         # Validate: must have more than just a headline + hashtags (>150 chars body)
         body_only = re.sub(r'<[^>]+>', '', post_text).strip()
@@ -271,7 +271,7 @@ async def adapt_article_ru(title: str, body: str, prompt=None) -> str:
         try:
             content = await _call_llm_chat(
                 [{"role": "user", "content": simple_prompt}],
-                num_predict=6000, num_ctx=4096, timeout=300,
+                num_predict=6000, timeout=300,
             )
             post_text = _trim_post_text(_sanitize_telegram_html(_md_to_html(content)))
             if post_text:
@@ -317,7 +317,7 @@ async def adapt_article(title: str, body: str, prompt=None) -> str:
     ]
 
     try:
-        content = await _call_llm_chat(messages, num_predict=8000, num_ctx=4096, timeout=300)
+        content = await _call_llm_chat(messages, num_predict=8000, timeout=300)
         post_text = _trim_post_text(_sanitize_telegram_html(_md_to_html(content)))
         # Validate: must have more than just a headline + hashtags (>150 chars body)
         body_only = re.sub(r'<[^>]+>', '', post_text).strip()
@@ -336,7 +336,7 @@ async def adapt_article(title: str, body: str, prompt=None) -> str:
         try:
             content = await _call_llm_chat(
                 [{"role": "user", "content": simple_prompt}],
-                num_predict=8000, num_ctx=4096, timeout=300,
+                num_predict=8000, timeout=300,
             )
             post_text = _trim_post_text(_sanitize_telegram_html(_md_to_html(content)))
             if post_text:
@@ -411,7 +411,7 @@ async def adapt_post_for_threads(title: str, body: str, lang: str = "en", prompt
         fallback = fallback[:_THREADS_TEXT_LIMIT - 1].rstrip() + "…"
 
     try:
-        raw = await _call_llm_chat(messages, num_predict=1000, num_ctx=4096, timeout=180)
+        raw = await _call_llm_chat(messages, num_predict=1000, timeout=180)
         text = re.sub(r'<[^>]+>', '', raw or "")
         text = re.sub(r'[*_`~]', '', text).strip()
         if not text or len(text) < 20:
@@ -490,7 +490,7 @@ async def is_gaming_related(title: str, prompt=None) -> bool:
         _messages.insert(0, {"role": "system", "content": _sys})
     try:
         answer = (await _call_llm_chat(
-            _messages, num_predict=2000, num_ctx=2048, timeout=120
+            _messages, num_predict=2000, timeout=120
         )).upper()
         result = "YES" in answer
         logger.info("AI фильтр [%s]: '%s'", "+" if result else "-", title[:70])
@@ -500,64 +500,24 @@ async def is_gaming_related(title: str, prompt=None) -> bool:
         return True  # fail-open: не блокируем если Gemini недоступен
 
 
-async def shorten_post(text: str, target_chars: int = 900) -> str:
-    """Rewrite the post using fewer words to fit within target_chars."""
-    user_message = (
-        f"The following Telegram gaming news post is too long. "
-        f"Rewrite it so the total length is under {target_chars} characters, "
-        f"using fewer words in the paragraphs. "
-        f"Preserve the exact structure: <b>headline</b>, short paragraphs, optional <i>italic</i>, "
-        f"and the hashtag line at the end unchanged. Keep the same HTML tags. Output only the post.\n\n"
-        f"{text}"
-    )
-    messages = [
-        {"role": "system", "content": SYSTEM_PROMPT},
-        {"role": "user", "content": user_message},
-    ]
-    try:
-        raw = await _call_llm_chat(messages, num_predict=8000, timeout=300)
-        shortened = _sanitize_telegram_html(_md_to_html(raw))
-        if len(shortened) < 50:
-            logger.warning("shorten_post returned too-short result (%d chars), hard-truncating", len(shortened))
-            return _hard_truncate(text, target_chars)
-        logger.info("Gemma сократил пост: %d → %d симв.", len(text), len(shortened))
-        return shortened
-    except Exception as exc:
-        logger.error("Ошибка Gemini shorten API: %s", exc)
-        return _hard_truncate(text, target_chars)
-
-
-def _hard_truncate(text: str, limit: int) -> str:
-    """Truncate text to limit chars at a word boundary, closing any open HTML tags."""
-    if len(text) <= limit:
-        return text
-    truncated = text[:limit - 1].rstrip()
-    # Don't cut mid-tag
-    last_open = truncated.rfind("<")
-    if last_open != -1 and ">" not in truncated[last_open:]:
-        truncated = truncated[:last_open].rstrip()
-    return _sanitize_telegram_html(truncated)
-
-
 async def _call_llm_chat(
     messages: list[dict],
     *,
     num_predict: int = 100,
-    num_ctx: int = 16384,
     timeout: int = 60,
     model: str | None = None,
 ) -> str:
     """Send a chat request to Gemini and return the model's raw content string.
     Raises on network / HTTP errors so callers can handle them individually.
 
-    ``model`` defaults to ``GEMINI_TEXT_MODEL``; pass ``GEMINI_VIDEO_MODEL``
-    for the heavier reasoning-grade calls (e.g. video script generation).
+    ``num_predict`` maps to Gemini ``maxOutputTokens``. ``model`` defaults to
+    ``GEMINI_TEXT_MODEL``; pass ``GEMINI_VIDEO_MODEL`` for the heavier
+    reasoning-grade calls (e.g. video script generation).
     """
     payload = {
         "model": model or GEMINI_TEXT_MODEL,
         "messages": messages,
-        "stream": False,
-        "options": {"num_predict": num_predict, "num_ctx": num_ctx},
+        "options": {"num_predict": num_predict},
     }
     data = await _gemini_chat(payload, timeout=timeout)
     return data["message"]["content"].strip()
@@ -591,39 +551,6 @@ async def extract_game_name(article_title: str) -> str:
             return name
     except Exception as exc:
         logger.warning("extract_game_name failed: %s", exc)
-    return ""
-
-
-async def extract_fighter_query(article_title: str) -> str:
-    """
-    Ask Gemini to extract the MMA/UFC fighter name(s) from a Russian headline
-    and build a Russian-language YouTube search query for their fight footage.
-
-    Returns a Russian query such as "Махачев против Гарри бой" or
-    "Волков лучшие моменты", or an empty string on failure.
-    """
-    user_message = (
-        "Дан заголовок новости о UFC/MMA на русском языке. Определи имя (или имена) "
-        "бойцов, о которых идёт речь, и составь короткий поисковый запрос для YouTube "
-        "на русском языке, чтобы найти видео их боёв.\n\n"
-        "ПРАВИЛА (по порядку):\n"
-        "1. Оставляй имена бойцов на русском языке — НЕ переводи и НЕ транслитерируй.\n"
-        "2. Если в заголовке двое бойцов-соперников, верни '<Боец A> против <Боец B> бой'.\n"
-        "3. Если упомянут только один боец, верни '<Боец> лучшие моменты'.\n"
-        "4. Используй фамилию бойца (или полное имя, если оно известно).\n"
-        "5. Верни ТОЛЬКО поисковый запрос на русском — без пояснений и лишних знаков.\n\n"
-        f"Заголовок: {article_title}\n\n"
-        "Поисковый запрос:"
-    )
-    try:
-        query = (await _call_llm_chat(
-            [{"role": "user", "content": user_message}], num_predict=2000, timeout=120
-        )).strip('"\'')
-        if query and len(query) <= 80:
-            logger.info("AI fighter query: '%s' ← '%s'", query, article_title[:60])
-            return query
-    except Exception as exc:
-        logger.warning("extract_fighter_query failed: %s", exc)
     return ""
 
 
@@ -983,7 +910,6 @@ async def generate_video_script(post_text: str, article_title: str, lang: str = 
         script = await _call_llm_chat(
             messages,
             num_predict=8000,
-            num_ctx=16384,
             timeout=300,
             model=GEMINI_VIDEO_MODEL,
         )

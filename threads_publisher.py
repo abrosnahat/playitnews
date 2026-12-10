@@ -38,8 +38,6 @@ import github_uploader
 from config import (
     THREADS_ACCESS_TOKEN,
     THREADS_USER_ID,
-    THREADS_ACCESS_TOKEN_RU,
-    THREADS_USER_ID_RU,
 )
 
 logger = logging.getLogger(__name__)
@@ -170,16 +168,6 @@ async def _publish_container(
         if "error" in data:
             raise RuntimeError(f"Threads publish error: {data['error']}")
         return data["id"]
-
-
-def is_configured() -> bool:
-    """Return True if English Threads credentials are set."""
-    return bool(THREADS_USER_ID and THREADS_ACCESS_TOKEN)
-
-
-def is_configured_ru() -> bool:
-    """Return True if Russian Threads credentials are set."""
-    return bool(THREADS_USER_ID_RU and THREADS_ACCESS_TOKEN_RU)
 
 
 async def publish_post(

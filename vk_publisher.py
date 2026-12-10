@@ -48,11 +48,6 @@ VK_API_BASE = "https://api.vk.com/method"
 _UPLOAD_TIMEOUT = 600  # секунд на саму загрузку файла (большие видео)
 
 
-def is_configured() -> bool:
-    """True, если задан токен VK."""
-    return bool(VK_ACCESS_TOKEN)
-
-
 def _make_session() -> aiohttp.ClientSession:
     """aiohttp-сессия с certifi SSL-контекстом."""
     ctx = ssl.create_default_context(cafile=certifi.where())

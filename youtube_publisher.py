@@ -20,19 +20,9 @@ import asyncio
 import logging
 import os
 
-from config import YOUTUBE_CATEGORY_ID, YOUTUBE_CLIENT_SECRETS, YOUTUBE_TOKEN_FILE, YOUTUBE_TOKEN_FILE_RU
+from config import YOUTUBE_CATEGORY_ID, YOUTUBE_TOKEN_FILE
 
 logger = logging.getLogger(__name__)
-
-
-def is_configured() -> bool:
-    """Return True if EN token file exists."""
-    return os.path.exists(YOUTUBE_TOKEN_FILE)
-
-
-def is_configured_ru() -> bool:
-    """Return True if RU token file exists."""
-    return os.path.exists(YOUTUBE_TOKEN_FILE_RU)
 
 
 def _build_youtube_client(token_file: str = YOUTUBE_TOKEN_FILE):
@@ -202,40 +192,3 @@ async def upload_short(
     return await asyncio.to_thread(
         _upload_blocking, video_path, title, description, tags or [], token_file, thumbnail_path
     )
-
-
-async def upload_short_ru(
-    video_path: str,
-    title: str,
-    description: str,
-    tags: list[str] | None = None,
-    thumbnail_path: str | None = None,
-) -> str:
-    """Convenience wrapper that uploads to the RU YouTube channel."""
-    return await upload_short(
-        video_path=video_path,
-        title=title,
-        description=description,
-        tags=tags,
-        token_file=YOUTUBE_TOKEN_FILE_RU,
-        thumbnail_path=thumbnail_path,
-    )
-
-
-async def set_thumbnail(
-    video_id: str,
-    thumbnail_path: str,
-    token_file: str = YOUTUBE_TOKEN_FILE,
-) -> None:
-    """
-    Set a custom thumbnail on an already-published video/Short.
-    Raises on failure (unlike the best-effort path inside upload_short).
-    """
-    if not os.path.exists(thumbnail_path):
-        raise RuntimeError(f"Thumbnail not found: {thumbnail_path}")
-
-    def _run() -> None:
-        youtube = _build_youtube_client(token_file)
-        _set_thumbnail_blocking(youtube, video_id, thumbnail_path)
-
-    await asyncio.to_thread(_run)

@@ -10,6 +10,9 @@ footage_db/
 fighter_facts/
 fighter_facts/
 playitnews.log
+*.log
+desktop.ini
+.vscode/
 client_secrets.json
 client_secret_*.json
 youtube_token.json

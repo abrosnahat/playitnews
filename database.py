@@ -69,6 +69,10 @@ def init_db() -> None:
             # JSON array of platform keys already published (dashboard)
             "ALTER TABLE scheduled_posts ADD COLUMN published_platforms TEXT DEFAULT '[]'",
         ]
+        # DEPRECATED (orphaned, no code references — kept because SQLite cannot
+        # cheaply DROP COLUMN on a live data.db): scheduled_posts.carousel_paths_en,
+        # carousel_paths_ru, project_id, en_title, video_script_en, video_script_ru,
+        # voiceover_path_en, voiceover_path_ru; tables `projects` and `seen_items`.
         for _sql in _migrations:
             try:
                 conn.execute(_sql)
@@ -194,32 +198,6 @@ def update_post_status(post_id: int, status: str) -> None:
     with get_conn() as conn:
         conn.execute(
             "UPDATE scheduled_posts SET status = ? WHERE id = ?", (status, post_id)
-        )
-
-
-def update_post_text(post_id: int, new_text: str) -> None:
-    new_text = _normalize_tg_html(new_text) or ""
-    with get_conn() as conn:
-        conn.execute(
-            "UPDATE scheduled_posts SET post_text = ? WHERE id = ?",
-            (new_text, post_id),
-        )
-
-
-def update_post_text_ru(post_id: int, new_text: str) -> None:
-    new_text = _normalize_tg_html(new_text) or ""
-    with get_conn() as conn:
-        conn.execute(
-            "UPDATE scheduled_posts SET ru_post_text = ? WHERE id = ?",
-            (new_text, post_id),
-        )
-
-
-def update_article_title(post_id: int, new_title: str) -> None:
-    with get_conn() as conn:
-        conn.execute(
-            "UPDATE scheduled_posts SET article_title = ? WHERE id = ?",
-            (new_title, post_id),
         )
 
 
@@ -355,23 +333,3 @@ def _row_to_post(row) -> dict:
     d["image_paths"] = json.loads(d.get("image_paths") or "[]")
     d["video_paths"] = json.loads(d.get("video_paths") or "[]")
     return d
-
-
-def get_all_pending_posts() -> list[dict]:
-    """Return all posts with status 'pending'."""
-    with get_conn() as conn:
-        rows = conn.execute(
-            "SELECT * FROM scheduled_posts WHERE status = 'pending' ORDER BY id"
-        ).fetchall()
-        return [_row_to_post(row) for row in rows]
-
-
-def get_pending_posts_due(now: datetime) -> list[dict]:
-    """Return pending posts whose scheduled_at <= now."""
-    with get_conn() as conn:
-        rows = conn.execute(
-            """SELECT * FROM scheduled_posts
-               WHERE status = 'pending' AND scheduled_at <= ?""",
-            (now.isoformat(),),
-        ).fetchall()
-        return [_row_to_post(row) for row in rows]

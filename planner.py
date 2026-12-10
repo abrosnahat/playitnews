@@ -201,7 +201,7 @@ async def plan_scenes(script: str, lang: str = "ru", attempts: int = 2) -> dict:
                     {"role": "system", "content": _SYSTEM},
                     {"role": "user", "content": user},
                 ],
-                num_predict=4000, num_ctx=8192, timeout=180,
+                num_predict=4000, timeout=180,
             )
             plan = _validate_scenes(_parse_scene_json(raw_text), script, lang)
             if plan is None:

@@ -13,7 +13,7 @@ import aiohttp
 import certifi
 from bs4 import BeautifulSoup
 
-from config import IMAGES_DIR, VIDEOS_DIR, NEWS_URL, BLOCKED_URL_CATEGORIES
+from config import IMAGES_DIR, VIDEOS_DIR
 
 # Use certifi CA bundle; falls back to no-verify if still failing on macOS
 SSL_CONTEXT = ssl.create_default_context(cafile=certifi.where())
@@ -36,7 +36,6 @@ class Article:
     title: str
     text: str
     image_urls: list[str] = field(default_factory=list)
-    local_images: list[str] = field(default_factory=list)
     pg_embeds: list[dict] = field(default_factory=list)  # {"type": "youtube"|"playground", "id": str}
 
 
@@ -49,77 +48,6 @@ async def fetch(session: aiohttp.ClientSession, url: str) -> Optional[str]:
     except Exception as exc:
         logger.error("Ошибка загрузки страницы [%s]: %s", url, exc)
     return None
-
-
-async def get_latest_article_links(
-    session: aiohttp.ClientSession,
-    listing_url: str = NEWS_URL,
-    blocked_categories: list[str] | None = None,
-) -> list[dict]:
-    """Scrape a playground.ru news listing page and return list of {url, title}.
-
-    ``listing_url`` — which listing page to scrape (defaults to the main
-    ``/news`` feed). ``blocked_categories`` — URL path segments to skip;
-    defaults to ``BLOCKED_URL_CATEGORIES`` (module config) when not given.
-    """
-    if blocked_categories is None:
-        blocked_categories = BLOCKED_URL_CATEGORIES
-    # Cookie pg_post_sorting=creation_date forces "newest first" sort order
-    try:
-        async with session.get(
-            listing_url,
-            headers=HEADERS,
-            # cookies={"pg_post_sorting": "%7B%22news%22%3A%22creation_date%22%7D"},
-            timeout=aiohttp.ClientTimeout(total=30),
-            ssl=SSL_CONTEXT,
-        ) as resp:
-            html = await resp.text() if resp.status == 200 else None
-    except Exception as exc:
-        logger.error("Ошибка загрузки страницы [%s]: %s", listing_url, exc)
-        html = None
-    if not html:
-        return []
-
-    soup = BeautifulSoup(html, "html.parser")
-    articles = []
-    seen_urls: set[str] = set()
-
-    # playground.ru wraps each article in div.post; title is in div.post-title > a
-    for post in soup.select("div.post"):
-        title_tag = post.select_one("div.post-title a") or post.select_one("a[href*='/news/']")
-        if not title_tag:
-            continue
-        href = title_tag.get("href", "")
-        if not href:
-            continue
-        full_url = urljoin("https://www.playground.ru", href)
-        # Accept URLs with /news/ anywhere in path, skip category-only pages
-        if "/news/" not in full_url or full_url.rstrip("/") in (
-            "https://www.playground.ru/news",
-            "https://www.playground.ru/news/industry",
-            "https://www.playground.ru/news/movies",
-            "https://www.playground.ru/news/trailers",
-            "https://www.playground.ru/news/pc",
-            "https://www.playground.ru/news/updates",
-            "https://www.playground.ru/news/hardware",
-            "https://www.playground.ru/news/rumors",
-            "https://www.playground.ru/news/consoles",
-        ):
-            continue
-        if full_url in seen_urls:
-            continue
-        title = title_tag.get_text(strip=True)
-
-        # --- Filter by URL category ---
-        if any(cat in full_url for cat in blocked_categories):
-            logger.debug("Пропускаем (категория): %s", full_url)
-            continue
-
-        seen_urls.add(full_url)
-        articles.append({"url": full_url, "title": title})
-
-    logger.info("Найдено статей на странице: %d", len(articles))
-    return articles
 
 
 async def scrape_article(session: aiohttp.ClientSession, url: str) -> Optional[Article]:

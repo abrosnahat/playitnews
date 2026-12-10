@@ -6,11 +6,9 @@ that name to an object exposing two coroutines:
     async def get_latest_links(session) -> list[{"url", "title"}]
     async def scrape_article(session, url) -> scraper.Article | None
 
-``playground`` delegates to the original single-site implementation in
-``scraper.py``; ``fighttime`` parses fighttime.ru MMA/UFC/boxing news.
+``fighttime`` parses fighttime.ru MMA/UFC/boxing news.
 """
 import logging
-import re
 from typing import Optional, Protocol
 from urllib.parse import urljoin
 
@@ -26,34 +24,6 @@ logger = logging.getLogger(__name__)
 class NewsSource(Protocol):
     async def get_latest_links(self, session: aiohttp.ClientSession) -> list[dict]: ...
     async def scrape_article(self, session: aiohttp.ClientSession, url: str) -> Optional[Article]: ...
-
-
-class PlaygroundSource:
-    """playground.ru — delegates to the original scraper implementation."""
-
-    async def get_latest_links(self, session: aiohttp.ClientSession) -> list[dict]:
-        return await scraper.get_latest_article_links(session)
-
-    async def scrape_article(self, session: aiohttp.ClientSession, url: str) -> Optional[Article]:
-        return await scraper.scrape_article(session, url)
-
-
-class PlaygroundMoviesSource:
-    """playground.ru/news/movies — movies & TV series news only.
-
-    Same site/markup as ``PlaygroundSource``, just a different listing page
-    and no category blocklist (the listing page is already movies-only).
-    """
-
-    LISTING_URL = "https://www.playground.ru/news/movies"
-
-    async def get_latest_links(self, session: aiohttp.ClientSession) -> list[dict]:
-        return await scraper.get_latest_article_links(
-            session, listing_url=self.LISTING_URL, blocked_categories=[]
-        )
-
-    async def scrape_article(self, session: aiohttp.ClientSession, url: str) -> Optional[Article]:
-        return await scraper.scrape_article(session, url)
 
 
 class FightTimeSource:
@@ -146,13 +116,13 @@ class FightTimeSource:
         return Article(url=url, title=title, text=text, image_urls=image_urls, pg_embeds=pg_embeds)
 
 
+_DEFAULT_SOURCE = "fighttime"
+
 _SOURCES: dict[str, NewsSource] = {
-    "playground": PlaygroundSource(),
-    "playground_movies": PlaygroundMoviesSource(),
     "fighttime": FightTimeSource(),
 }
 
 
 def get_source(name: str | None) -> NewsSource:
-    """Return the source implementation for a project, defaulting to playground."""
-    return _SOURCES.get(name or "", _SOURCES["playground"])
+    """Return the source implementation for a project, defaulting to fighttime."""
+    return _SOURCES.get(name or "", _SOURCES[_DEFAULT_SOURCE])

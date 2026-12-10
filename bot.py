@@ -73,19 +73,5 @@ async def send_admin_notification(
         return None
 
 
-# ---------------------------------------------------------------------------
-# Stubs used by main.py / webapp.py
-# ---------------------------------------------------------------------------
-
-def build_handlers():
-    return []
-
-
 async def error_handler(update: object, context: ContextTypes.DEFAULT_TYPE) -> None:
     logger.error("Unhandled exception: %s", context.error, exc_info=context.error)
-
-
-async def publish_post(bot: Bot, post_id: int) -> bool:
-    """Stub — publishing is handled via the web dashboard."""
-    logger.warning("publish_post called for #%d — use dashboard instead", post_id)
-    return False

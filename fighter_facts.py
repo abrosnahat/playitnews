@@ -256,7 +256,7 @@ async def _llm_facts(name: str, n: int, ufc: dict | None, wiki: dict | None) -> 
         try:
             raw = await ai_adapter._call_llm_chat(
                 [{"role": "system", "content": _SYSTEM}, {"role": "user", "content": user}],
-                num_predict=8000, num_ctx=16384, timeout=180,
+                num_predict=8000, timeout=180,
             )
             items = _parse_scene_json(raw).get("facts") or []
             return _verify(items, ufc_text, wiki_text, ufc, wiki)
@@ -287,7 +287,7 @@ async def _translate_facts(facts: list[dict], lang: str) -> list[dict]:
         try:
             raw = await ai_adapter._call_llm_chat(
                 [{"role": "system", "content": _SYSTEM}, {"role": "user", "content": user}],
-                num_predict=6000, num_ctx=8192, timeout=120,
+                num_predict=6000, timeout=120,
             )
             out = []
             for it in _parse_scene_json(raw).get("facts") or []:
@@ -436,7 +436,7 @@ async def make_title(name: str, facts: list[dict], lang: str = "ru") -> str:
         raw = await ai_adapter._call_llm_chat(
             [{"role": "system", "content": "You write honest, punchy video titles."},
              {"role": "user", "content": user}],
-            num_predict=400, num_ctx=4096, timeout=60,
+            num_predict=400, timeout=60,
         )
     except Exception as e:
         logger.warning("fighter_facts title failed: %s", e)
