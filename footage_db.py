@@ -991,6 +991,7 @@ _FIGHTER_ALIASES: dict[str, str] = {
     "sharaputdin magomedov": "shara magomedov",
     "sharabutdin": "shara magomedov",
     "sharaputdin": "shara magomedov",
+    "ian garry": "ian machado garry",
 }
 
 
