@@ -11,7 +11,8 @@ embedding (gemini-embedding-001) и раскладывает файлы по к�
         actions/knockout/…
         misc/…
         _raw/          ← скачанные, но ещё не проиндексированные файлы
-        index.json     ← полный индекс (метаданные + embeddings)
+        footage.db     ← SQLite-индекс (метаданные + embeddings), см. footage_store.py
+                          (старый index.json импортируется автоматически)
 
 Каждый клип в индексе:
     {
@@ -48,12 +49,13 @@ import re
 import shutil
 import subprocess
 import sys
-import threading
 import time
 
 import aiohttp
+import numpy as np
 
 import config
+import footage_store as store
 import gemini_keys
 from http_client import TransientHTTPError, retry_async
 from settings import settings
@@ -62,7 +64,7 @@ logger = logging.getLogger(__name__)
 
 FOOTAGE_DIR = os.path.join(config.BASE_DIR, "footage_db")
 RAW_DIR = os.path.join(FOOTAGE_DIR, "_raw")
-INDEX_PATH = os.path.join(FOOTAGE_DIR, "index.json")
+INDEX_PATH = store.DB_PATH  # SQLite index (legacy index.json is imported on first use)
 ARCHIVE_PATH = os.path.join(FOOTAGE_DIR, "_archive.txt")
 
 DEFAULT_CHANNEL = "https://www.youtube.com/@UFCEurasia/shorts"
@@ -132,69 +134,31 @@ def slugify(text: str) -> str:
 # Index I/O
 # ---------------------------------------------------------------------------
 
-class IndexCorruptError(RuntimeError):
-    """index.json exists but cannot be parsed. Raised instead of returning an
-    empty index so that no caller can save_index([]) over the (recoverable)
-    corrupt file — restore it from a backup / the .corrupt_* copy first."""
+IndexCorruptError = store.IndexCorruptError
 
 
-def load_index() -> list[dict]:
-    try:
-        with open(INDEX_PATH, "r", encoding="utf-8") as fh:
-            raw = fh.read()
-    except FileNotFoundError:
-        return []
-    try:
-        data = json.loads(raw)
-    except json.JSONDecodeError as exc:
-        # Хвост-мусор после валидного списка (прерванная/наложившаяся запись) —
-        # берём валидный префикс, а не считаем индекс пустым (иначе следующая
-        # запись затрёт всю базу).
-        try:
-            data, _ = json.JSONDecoder().raw_decode(raw)
-            logger.warning("index.json has trailing garbage (%s) — using the valid prefix", exc)
-        except json.JSONDecodeError:
-            raise IndexCorruptError(
-                f"{INDEX_PATH} is not valid JSON ({exc}); refusing to treat it as empty — "
-                "restore it from a backup before any write"
-            ) from exc
-    if not isinstance(data, list):
-        raise IndexCorruptError(
-            f"{INDEX_PATH} does not contain a JSON list ({type(data).__name__}) — "
-            "restore it from a backup before any write"
-        )
-    return data
+def load_index(with_embeddings: bool = False) -> list[dict]:
+    """All index records (metadata + tags). Embeddings are stored separately
+    and only attached when ``with_embeddings`` is set ? scoring uses
+    ``store.embeddings_matrix()`` instead."""
+    return store.load_records(with_embeddings=with_embeddings)
 
 
 def save_index(index: list[dict]) -> None:
+    """Make the stored index equal to ``index`` (bulk CLI operations only;
+    point edits use ``store.upsert`` / ``store.delete``). Records without an
+    ``embedding`` key keep their stored vector."""
     setup_dirs()
-    # Уникальное имя tmp-файла НА ПРОЦЕСС — без этого параллельный CLI-запуск
-    # и фоновая автоподкачка бота (main.py, отдельный процесс) писали в один
-    # и тот же index.json.tmp и могли удалить/перезаписать файл друг друга
-    # между open() и os.replace() (гонка → FileNotFoundError/WinError 2).
-    tmp = f"{INDEX_PATH}.{os.getpid()}.{threading.get_ident()}.tmp"
-    with open(tmp, "w", encoding="utf-8") as fh:
-        json.dump(index, fh, ensure_ascii=False)
-    # Windows: os.replace падает с WinError 5, если index.json в этот момент
-    # открыт другим процессом (проверка прогресса, антивирус, превью) —
-    # ретраим с паузой вместо потери всего прогона индексации.
-    for attempt in range(6):
-        try:
-            os.replace(tmp, INDEX_PATH)
-            return
-        except PermissionError:
-            if attempt == 5:
-                raise
-            time.sleep(0.3 * (attempt + 1))
+    store.replace_all(index)
 
 
 def index_size() -> int:
-    return len(load_index())
+    return store.count()
 
 
 def index_mtime() -> float:
-    """Change marker of the index (file mtime). Raises OSError if missing."""
-    return os.path.getmtime(INDEX_PATH)
+    """Change marker of the index (monotonic version counter)."""
+    return float(store.version())
 
 
 def clip_abspath(record: dict) -> str:
@@ -202,32 +166,26 @@ def clip_abspath(record: dict) -> str:
 
 
 # ---------------------------------------------------------------------------
-# Межпроцессная блокировка index.json
+# Межпроцессная блокировка длинных задач индексации
 #
-# CLI-запуск (`footage_db.py index/update`) и фоновая автоподкачка бота
-# (main.py, ОТДЕЛЬНЫЙ процесс со своим event loop) могут оба вызвать
-# index_videos() одновременно. Внутрипроцессный asyncio.Lock тут НЕ помогает —
-# это две РАЗНЫХ программы, каждая со своим снимком `index` в памяти —
-# последний записавший os.replace() тихо затирает записи, добавленные
-# другим процессом в тот же промежуток. Файловый мьютекс (эксклюзивное
-# создание файла) сериализует доступ к индексации между ЛЮБЫМи процессами.
+# CLI-запуск (`footage_db.py index/update/reindex`) и фоновая автоподкачка бота
+# (main.py, ОТДЕЛЬНЫЙ процесс) могут оба вызвать index_videos() одновременно.
+# Сами записи хранятся в SQLite (footage_store) и пишутся короткими
+# транзакциями — точечные правки из дашборда (trim/relabel/delete/reviewed)
+# лок больше не берут. Лок нужен только чтобы два индексатора не обрабатывали
+# один и тот же файл из _raw/ параллельно и не дублировали Gemini-вызовы.
 # ---------------------------------------------------------------------------
 
 _LOCK_PATH = os.path.join(FOOTAGE_DIR, "_index.lock")
 # Если лок держится дольше этого времени — считаем владельца умершим
 # (crash без уборки за собой) и снимаем лок принудительно.
 _LOCK_STALE_SECONDS = 6 * 3600
-# Точечные правки из дашборда (trim/relabel/delete/reviewed) не должны висеть
-# часами, пока идёт reindex_all — по таймауту отдаём понятную ошибку.
-_EDIT_LOCK_TIMEOUT = 120.0
 _LOCK_POLL_SECONDS = 2.0
 
 
 class _CrossProcessLock:
-    """Файловый мьютекс на index.json (между ПРОЦЕССАМи, не потоками).
+    """Файловый мьютекс для индексации (между ПРОЦЕССАМи, не потоками).
 
-    Любой цикл load_index() → изменение → save_index() обязан выполняться под
-    этим локом — иначе последний записавший тихо затирает чужие правки.
     Поддерживает ``async with`` (event loop) и обычный ``with`` (sync-код из
     Flask-потоков). ``timeout`` (сек) → TimeoutError вместо бесконечного ожидания.
     """
@@ -870,14 +828,15 @@ async def _index_videos_locked(limit: int | None = None) -> int:
 
     # Дозаполнить embeddings у уже проиндексированных записей, где они
     # не посчитались из-за 429 (без embedding запись невидима для поиска).
-    missing = [r for r in index if not r.get("embedding")]
+    missing_ids = set(store.ids_without_embeddings())
+    missing = [r for r in index if r.get("id") in missing_ids]
     if missing:
         logger.info("Re-embedding %d records that lost embeddings to quota errors…", len(missing))
         for r in missing:
             try:
                 embs = await embed_texts([_embed_text_for(r)], task_type="RETRIEVAL_DOCUMENT")
-                r["embedding"] = embs[0] if embs else []
-                save_index(index)
+                if embs:
+                    store.upsert({**r, "embedding": embs[0]})
             except Exception as exc:
                 logger.warning("Re-embedding failed for %s: %s", r.get("id"), exc)
 
@@ -958,7 +917,7 @@ async def _index_videos_locked(limit: int | None = None) -> int:
         index.append(record)
         roster.add(fighters)
         known_ids.add(vid)
-        save_index(index)
+        store.upsert(record)
         added += 1
         logger.info(
             "Indexed %s → %s | fighters=%s actions=%s event='%s'",
@@ -1165,14 +1124,13 @@ def _off_topic_penalty(
 
 def _score_record(
     record: dict,
-    q_emb: list[float],
+    sim: float,
     subjects: list[str],
     actions: list[str],
     story_subjects: frozenset[str] = frozenset(),
     story_org: dict | None = None,
 ) -> float:
-    emb = record.get("embedding") or []
-    sim = cosine(q_emb, emb) if emb else 0.0
+    """Final score = embedding similarity ``sim`` + tag / topic / org adjustments."""
     scene_subjects = frozenset(
         _canon_fighter(s) for s in subjects if isinstance(s, str) and s.strip()
     )
@@ -1184,15 +1142,34 @@ def _score_record(
     )
 
 
+def _load_search_space() -> tuple[list[dict], "np.ndarray"]:
+    """Records that have an embedding + their vectors as one matrix (same order)."""
+    ids, mat = store.embeddings_matrix()
+    if not ids:
+        return [], mat
+    by_id = store.records_by_ids(ids)
+    keep = [i for i, vid in enumerate(ids) if vid in by_id]
+    return [by_id[ids[i]] for i in keep], mat[keep]
+
+
+def _similarities(mat: "np.ndarray", q_emb: list[float]) -> "np.ndarray":
+    q = np.asarray(q_emb, dtype="<f4")
+    if mat.shape[1] != q.shape[0]:
+        n = min(mat.shape[1], q.shape[0])
+        return mat[:, :n] @ q[:n]
+    return mat @ q
+
+
 async def search_clips(query: str, top_k: int = 5) -> list[dict]:
     """Семантический поиск по базе. Возвращает [{score, path, record}, …]."""
-    index = [r for r in load_index() if r.get("embedding")]
+    index, mat = _load_search_space()
     if not index:
         return []
     q_emb = (await embed_texts([query], task_type="RETRIEVAL_QUERY"))[0]
+    sims = _similarities(mat, q_emb)
     scored = [
-        {"score": _score_record(r, q_emb, [], []), "path": clip_abspath(r), "record": r}
-        for r in index
+        {"score": _score_record(r, float(sims[i]), [], []), "path": clip_abspath(r), "record": r}
+        for i, r in enumerate(index)
     ]
     scored.sort(key=lambda x: x["score"], reverse=True)
     return scored[:top_k]
@@ -1209,7 +1186,7 @@ async def match_scenes(scenes: list[dict]) -> list[dict | None]:
     планов. Один клип не используется дважды, пока есть неиспользованные кандидаты.
     Сцена 0 получает бонус за «ударные» экшены (см. _HOOK_ACTIONS).
     """
-    index = [r for r in load_index() if r.get("embedding")]
+    index, mat = _load_search_space()
     if not index or not scenes:
         return [None] * len(scenes)
 
@@ -1243,12 +1220,13 @@ async def match_scenes(scenes: list[dict]) -> list[dict | None]:
     for si, (sc, q_emb) in enumerate(zip(scenes, q_embs)):
         subjects = sc.get("subject") or []
         actions = sc.get("action") or []
+        sims = _similarities(mat, q_emb)
         scored: list[tuple[float, str, dict]] = []
-        for r in index:
+        for ri, r in enumerate(index):
             path = clip_abspath(r)
             if not os.path.exists(path):
                 continue
-            score = _score_record(r, q_emb, subjects, actions, story_subjects, story_org)
+            score = _score_record(r, float(sims[ri]), subjects, actions, story_subjects, story_org)
             if score >= MIN_MATCH_SCORE:
                 score += _recency_bonus(r, today)
             if si == 0 and _HOOK_ACTION_BONUS > 0:
@@ -1307,30 +1285,27 @@ def _locate(index: list[dict], video_id: str) -> dict | None:
 
 
 def find_record(video_id: str) -> dict | None:
-    """Locate a record by its YouTube id or a filename fragment (loads a
-    fresh copy of the index — use this for a one-off lookup/CLI ``info``)."""
-    return _locate(load_index(), video_id)
+    """Locate a record by its YouTube id or a filename fragment (fresh read
+    from the store — use this for a one-off lookup/CLI ``info``)."""
+    return store.locate(video_id, with_embedding=False)
 
 
 def remove_video(video_id: str) -> bool:
     """Delete a mis-indexed clip entirely: removes the video file, its sidecar
-    .json, and its entry from index.json. Use for clips that are simply wrong
-    and not worth keeping. Raises TimeoutError if the index is busy."""
-    with _CrossProcessLock(timeout=_EDIT_LOCK_TIMEOUT):
-        index = load_index()
-        match = _locate(index, video_id)
-        if match is None:
-            logger.warning("remove_video: no record found for %r", video_id)
-            return False
-        path = clip_abspath(match)
-        for p in (path, os.path.splitext(path)[0] + ".json"):
-            try:
-                if os.path.exists(p):
-                    os.remove(p)
-            except OSError as exc:
-                logger.warning("remove_video: could not delete %s: %s", p, exc)
-        index = [r for r in index if r is not match]
-        save_index(index)
+    .json, and its index record. Use for clips that are simply wrong and not
+    worth keeping."""
+    match = store.locate(video_id, with_embedding=False)
+    if match is None:
+        logger.warning("remove_video: no record found for %r", video_id)
+        return False
+    path = clip_abspath(match)
+    for p in (path, os.path.splitext(path)[0] + ".json"):
+        try:
+            if os.path.exists(p):
+                os.remove(p)
+        except OSError as exc:
+            logger.warning("remove_video: could not delete %s: %s", p, exc)
+    store.delete(match["id"])
     logger.info("Removed clip %s (%s) from footage DB", match.get("id"), match.get("file"))
     return True
 
@@ -1355,14 +1330,13 @@ def _move_record_file(record: dict) -> None:
 
 def trim_video(video_id: str, start: float, end: float) -> float:
     """Cut a clip to [start, end] seconds in place (re-encoded for frame-accurate
-    cuts), refresh its duration in index.json / sidecar and return the new
+    cuts), refresh its duration in the index / sidecar and return the new
     duration. Raises ValueError for bad input / unknown clip, RuntimeError if
-    ffmpeg fails (the original file is left untouched in that case),
-    TimeoutError if the index is busy.
+    ffmpeg fails (the original file is left untouched in that case).
 
-    The (slow) ffmpeg re-encode touches only the clip file, so it runs without
-    the index lock; the index is re-read and updated under the lock afterwards
-    so a concurrent indexer's changes are never overwritten."""
+    The (slow) ffmpeg re-encode touches only the clip file; the record is
+    re-read and updated afterwards so a concurrent indexer's changes are never
+    overwritten."""
     record = find_record(video_id)
     if record is None:
         raise ValueError("clip not found")
@@ -1395,14 +1369,12 @@ def trim_video(video_id: str, start: float, end: float) -> float:
                 pass
 
     new_duration = round(_probe_duration(path) or (end - start), 1)
-    with _CrossProcessLock(timeout=_EDIT_LOCK_TIMEOUT):
-        index = load_index()
-        live = _locate(index, record["id"])
-        if live is None:  # removed by someone else while ffmpeg was running
-            raise ValueError("clip not found")
-        live["duration"] = new_duration
-        _write_sidecar(live)
-        save_index(index)
+    live = store.get_record(record["id"], with_embedding=False)
+    if live is None:  # removed by someone else while ffmpeg was running
+        raise ValueError("clip not found")
+    live["duration"] = new_duration
+    _write_sidecar(live)
+    store.upsert(live)
     logger.info("Trimmed %s to %.2f–%.2fs (%.1fs)", record["id"], start, end, new_duration)
     return new_duration
 
@@ -1421,12 +1393,11 @@ async def relabel_video(
     """Manually overwrite a clip's tags (when a human already knows the
     correct fighter/action/event) — moves the file to the right category
     folder and re-computes its embedding so search/scene-matching picks it up
-    correctly going forward. Raises TimeoutError if the index is busy."""
-    async with _CrossProcessLock(timeout=_EDIT_LOCK_TIMEOUT):
-        return await _relabel_video_locked(
-            video_id, fighter, action, event, description,
-            clear_fighter, clear_action, clear_description, reviewed,
-        )
+    correctly going forward."""
+    return await _relabel_video_locked(
+        video_id, fighter, action, event, description,
+        clear_fighter, clear_action, clear_description, reviewed,
+    )
 
 
 async def _relabel_video_locked(
@@ -1440,8 +1411,7 @@ async def _relabel_video_locked(
     clear_description: bool,
     reviewed: bool | None,
 ) -> bool:
-    index = load_index()
-    record = _locate(index, video_id)
+    record = store.locate(video_id)
     if record is None:
         logger.warning("relabel_video: no record found for %r", video_id)
         return False
@@ -1476,7 +1446,7 @@ async def _relabel_video_locked(
     if os.path.exists(dest):
         with open(os.path.splitext(dest)[0] + ".json", "w", encoding="utf-8") as fh:
             json.dump(record, fh, ensure_ascii=False, indent=2)
-    save_index(index)
+    store.upsert(record)
     logger.info(
         "Relabeled %s → fighters=%s actions=%s event=%r (%s)",
         record["id"], record.get("fighter"), record.get("action"), record.get("event"), record["file"],
@@ -1487,19 +1457,16 @@ async def _relabel_video_locked(
 def mark_reviewed(video_id: str, reviewed: bool = True) -> bool:
     """Flag a clip as checked by a human (tags confirmed as correct) without
     touching its tags/embedding. Reviewed clips are hidden from the dashboard's
-    footage-review tab and skipped by ``reindex_all``. Raises TimeoutError if
-    the index is busy."""
-    with _CrossProcessLock(timeout=_EDIT_LOCK_TIMEOUT):
-        index = load_index()
-        record = _locate(index, video_id)
-        if record is None:
-            logger.warning("mark_reviewed: no record found for %r", video_id)
-            return False
-        record["reviewed"] = reviewed
-        if reviewed:
-            record.pop("needs_review", None)
-        _write_sidecar(record)
-        save_index(index)
+    footage-review tab and skipped by ``reindex_all``."""
+    record = store.locate(video_id, with_embedding=False)
+    if record is None:
+        logger.warning("mark_reviewed: no record found for %r", video_id)
+        return False
+    record["reviewed"] = reviewed
+    if reviewed:
+        record.pop("needs_review", None)
+    _write_sidecar(record)
+    store.upsert(record)
     return True
 
 
@@ -1557,16 +1524,14 @@ async def retag_video(video_id: str) -> bool:
     with the current prompt often fixes it since Vision calls aren't fully
     deterministic. For a clip you can already identify by eye, ``relabel_video``
     (no extra API call, no guessing) is more reliable."""
-    async with _CrossProcessLock():
-        index = load_index()
-        record = _locate(index, video_id)
-        if record is None:
-            logger.warning("retag_video: no record found for %r", video_id)
-            return False
-        ok = await _retag_record(record)
-        if not ok:
-            return False
-        save_index(index)
+    record = store.locate(video_id)
+    if record is None:
+        logger.warning("retag_video: no record found for %r", video_id)
+        return False
+    ok = await _retag_record(record)
+    if not ok:
+        return False
+    store.upsert(record)
     logger.info(
         "Retagged %s → fighters=%s actions=%s event=%r (%s)",
         record["id"], record.get("fighter"), record.get("action"), record.get("event"), record["file"],
@@ -1636,12 +1601,11 @@ async def reindex_all(
                 ok = False
             attempted += 1
             if not ok:
-                save_index(index)
                 continue
             if record.get("fighter", []) != old_fighters:
                 changed += 1
                 logger.info("  → changed: %s → %s", old_fighters, record.get("fighter"))
-            save_index(index)
+            store.upsert(record)
         logger.info("Reindex-all done: %d attempted, %d changed fighter tags", attempted, changed)
         return attempted, changed
 
@@ -1678,23 +1642,24 @@ async def audit_index(
                     logger.warning("Re-embedding failed for %s (event still fixed): %s", r.get("id"), exc)
                 _move_record_file(r)
                 _write_sidecar(r)
+                store.upsert(r)
                 fixed += 1
-                if fixed % 25 == 0:
-                    save_index(index)
         flagged: list[tuple[dict, list[str]]] = []
+        touched: list[dict] = []
         for r in index:
             reasons = _review_reasons(r, roster)
             if reasons:
                 flagged.append((r, reasons))
-                if mark:
+                if mark and r.get("needs_review") != reasons:
                     r["needs_review"] = reasons
-            elif mark:
+                    touched.append(r)
+            elif mark and "needs_review" in r:
                 r.pop("needs_review", None)
-        if mark or fixed:
-            save_index(index)
-            if mark:
-                for r, _ in flagged:
-                    _write_sidecar(r)
+                touched.append(r)
+        if touched:
+            store.upsert_many(touched)
+            for r in touched:
+                _write_sidecar(r)
         return flagged, fixed
 
 
@@ -1709,10 +1674,8 @@ def _cmd_stats() -> None:
     print(f"Raw (not indexed): {len(raw)}")
     by_fighter: dict[str, int] = {}
     by_action: dict[str, int] = {}
-    with_emb = 0
+    with_emb = store.embeddings_count()
     for r in index:
-        if r.get("embedding"):
-            with_emb += 1
         for f in r.get("fighter", []):
             by_fighter[f] = by_fighter.get(f, 0) + 1
         for a in r.get("action", []):
@@ -1748,21 +1711,21 @@ def tag_orgs(channels: list[str] | None = None) -> dict[str, int]:
         logger.info("tag_orgs: %s → %d ids (%s)", ch, len(ids), org)
         for vid in ids:
             id_org.setdefault(vid, org)
-    # yt-dlp listing above is slow and index-independent; only the
-    # load→modify→save cycle needs the cross-process lock.
-    with _CrossProcessLock():
-        index = load_index()
-        counts: dict[str, int] = {}
-        for rec in index:
-            org = id_org.get(rec.get("id"))
-            if org:
-                rec["org"] = org
-                counts[org] = counts.get(org, 0) + 1
-                dest = clip_abspath(rec)
-                if os.path.exists(dest):
-                    with open(os.path.splitext(dest)[0] + ".json", "w", encoding="utf-8") as fh:
-                        json.dump(rec, fh, ensure_ascii=False, indent=2)
-        save_index(index)
+    # yt-dlp listing above is slow and index-independent; only the record
+    # updates below touch the store (one short transaction).
+    counts: dict[str, int] = {}
+    touched: list[dict] = []
+    for rec in load_index():
+        org = id_org.get(rec.get("id"))
+        if org:
+            rec["org"] = org
+            counts[org] = counts.get(org, 0) + 1
+            touched.append(rec)
+            dest = clip_abspath(rec)
+            if os.path.exists(dest):
+                with open(os.path.splitext(dest)[0] + ".json", "w", encoding="utf-8") as fh:
+                    json.dump(rec, fh, ensure_ascii=False, indent=2)
+    store.upsert_many(touched)
     return counts
 
 
