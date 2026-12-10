@@ -41,7 +41,6 @@ from config import (
     THREADS_ACCESS_TOKEN,
     THREADS_USER_ID_RU,
     THREADS_ACCESS_TOKEN_RU,
-    WEBAPP_LOCAL_URL,
     get_project,
     missing_ai_prompts,
     platform_credentials,
@@ -50,6 +49,8 @@ from config import (
     setup_dirs,
 )
 from scraper import download_images, download_videos
+from services import publish as publish_service
+from services import telegram as tg_service
 from sources import get_source
 
 logging.basicConfig(
@@ -71,64 +72,48 @@ logger = logging.getLogger(__name__)
 
 
 async def _auto_approve_post(post_id: int) -> None:
-    """Immediately approve/publish a freshly-created post to Telegram, via the
-    dashboard's own approve endpoint (webapp.py), so we reuse its exact
-    publish logic (channel resolution, media formatting, retries) instead of
-    duplicating it here. Best-effort: logs and continues on any failure —
-    the post simply stays 'pending' and can still be approved manually from
-    the dashboard.
+    """Immediately approve/publish a freshly-created post to Telegram through
+    the shared ``services.telegram`` implementation (the same code the
+    dashboard's approve button runs — channel resolution, media formatting,
+    retries). Best-effort: logs and continues on any failure — the post simply
+    stays 'pending' and can still be approved manually from the dashboard.
     """
-    url = f"{WEBAPP_LOCAL_URL}/api/posts/{post_id}/approve"
     try:
-        async with aiohttp.ClientSession() as session:
-            async with session.post(url, timeout=aiohttp.ClientTimeout(total=120)) as resp:
-                if resp.status == 200:
-                    logger.info("Пост #%d автоматически апрувлен и опубликован в Telegram", post_id)
-                else:
-                    body = await resp.text()
-                    logger.warning(
-                        "Автоапрув поста #%d не удался (HTTP %d): %s",
-                        post_id, resp.status, body[:300],
-                    )
+        post = db.get_scheduled_post(post_id)
+        if not post or post.get("status") != "pending":
+            return
+        await tg_service.publish_post(post_id)
+        logger.info("Пост #%d автоматически апрувлен и опубликован в Telegram", post_id)
     except Exception as exc:
-        logger.warning("Автоапрув поста #%d не удался (dashboard недоступен?): %s", post_id, exc)
+        logger.warning("Автоапрув поста #%d не удался: %s", post_id, exc)
 
 
 async def _auto_publish_threads(post_id: int, project_name: str) -> None:
     """Immediately publish a freshly-created post to Threads (EN and/or RU,
-    whichever has credentials configured), via the dashboard's own publish
-    endpoint (webapp.py) — same reuse pattern as _auto_approve_post. Threads
-    posts are text+image only (see threads_publisher.py), so unlike
-    Instagram/YouTube/VK they don't need to wait for video generation and can
-    publish right at article-intake time. Best-effort/non-fatal per platform:
-    any failure is just logged, the post can still be published manually from
-    the dashboard.
+    whichever has credentials configured) as a registered background task —
+    the same ``services.publish`` job the dashboard's Threads buttons run, so
+    its progress is visible there. Threads posts are text+image only (see
+    threads_publisher.py), so unlike Instagram/YouTube/VK they don't need to
+    wait for video generation and can publish right at article-intake time.
+    Best-effort/non-fatal per platform: any failure is just logged, the post
+    can still be published manually from the dashboard.
     """
     _global_creds = {
         "threads": (THREADS_USER_ID, THREADS_ACCESS_TOKEN),
         "threads-ru": (THREADS_USER_ID_RU, THREADS_ACCESS_TOKEN_RU),
     }
+    post = db.get_scheduled_post(post_id)
+    if not post:
+        return
     for platform, (global_uid, global_tok) in _global_creds.items():
         creds = platform_credentials(project_name, platform)
         if not ((creds.get("user_id") or global_uid) and (creds.get("token") or global_tok)):
             continue  # no credentials configured anywhere for this platform — skip silently
-        url = f"{WEBAPP_LOCAL_URL}/api/posts/{post_id}/publish/{platform}"
         try:
-            async with aiohttp.ClientSession() as session:
-                async with session.post(url, timeout=aiohttp.ClientTimeout(total=30)) as resp:
-                    if resp.status == 200:
-                        logger.info("Пост #%d автопубликация в %s запущена", post_id, platform)
-                    else:
-                        body = await resp.text()
-                        logger.warning(
-                            "Автопубликация поста #%d в %s не удалась (HTTP %d): %s",
-                            post_id, platform, resp.status, body[:300],
-                        )
+            publish_service.start_task(post_id, platform, post)
+            logger.info("Пост #%d автопубликация в %s запущена", post_id, platform)
         except Exception as exc:
-            logger.warning(
-                "Автопубликация поста #%d в %s не удался (dashboard недоступен?): %s",
-                post_id, platform, exc,
-            )
+            logger.warning("Автопубликация поста #%d в %s не удалась: %s", post_id, platform, exc)
 
 
 # ---------------------------------------------------------------------------

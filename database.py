@@ -27,13 +27,19 @@ def _normalize_tg_html(text: str | None) -> str | None:
 
 
 def get_conn() -> sqlite3.Connection:
-    conn = sqlite3.connect(DB_PATH)
+    conn = sqlite3.connect(DB_PATH, timeout=30)
     conn.row_factory = sqlite3.Row
     return conn
 
 
 def init_db() -> None:
     with get_conn() as conn:
+        # WAL lets the bot process, Flask request threads and background task
+        # workers read/write concurrently without "database is locked" errors.
+        try:
+            conn.execute("PRAGMA journal_mode=WAL")
+        except sqlite3.OperationalError:
+            pass
         conn.executescript("""
             CREATE TABLE IF NOT EXISTS seen_articles (
                 url TEXT PRIMARY KEY,
@@ -56,6 +62,33 @@ def init_db() -> None:
 
             -- Names of one-time data migrations that have already been applied
             CREATE TABLE IF NOT EXISTS app_migrations (name TEXT PRIMARY KEY);
+
+            -- Background jobs started from the dashboard (video generation,
+            -- social publishing). Single source of truth for "is something
+            -- running for this post?", its progress log and cancel requests —
+            -- survives restarts and is visible to every process.
+            CREATE TABLE IF NOT EXISTS tasks (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                post_id INTEGER NOT NULL,
+                kind TEXT NOT NULL,              -- video | publish
+                status TEXT NOT NULL DEFAULT 'running', -- running | done | error | cancelled | interrupted
+                params TEXT DEFAULT '{}',        -- JSON
+                result TEXT,                     -- JSON / text
+                worker TEXT,                     -- host:pid of the process running it
+                cancel_requested INTEGER DEFAULT 0,
+                created_at TEXT DEFAULT (datetime('now')),
+                updated_at TEXT DEFAULT (datetime('now'))
+            );
+            CREATE INDEX IF NOT EXISTS idx_tasks_post_kind ON tasks(post_id, kind, status);
+
+            CREATE TABLE IF NOT EXISTS task_events (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                task_id INTEGER NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+                type TEXT NOT NULL,              -- progress | detail | error | done | video_ready
+                message TEXT NOT NULL,
+                created_at TEXT DEFAULT (datetime('now'))
+            );
+            CREATE INDEX IF NOT EXISTS idx_task_events_task ON task_events(task_id, id);
         """)
         # Migrations: add columns that may not exist in older databases
         _migrations = [
@@ -317,4 +350,239 @@ def _row_to_post(row) -> dict:
     d = dict(row)
     d["image_paths"] = json.loads(d.get("image_paths") or "[]")
     d["video_paths"] = json.loads(d.get("video_paths") or "[]")
+    return d
+
+
+# --- published platforms ---
+
+def get_published_platforms(post_id: int) -> list[str]:
+    with get_conn() as conn:
+        row = conn.execute(
+            "SELECT published_platforms FROM scheduled_posts WHERE id = ?", (post_id,)
+        ).fetchone()
+    try:
+        return list(json.loads((row[0] if row else None) or "[]"))
+    except Exception:
+        return []
+
+
+def add_published_platforms(post_id: int, keys: list[str] | set[str]) -> list[str]:
+    """Union ``keys`` into the post's published_platforms list; returns the new list."""
+    with get_conn() as conn:
+        row = conn.execute(
+            "SELECT published_platforms FROM scheduled_posts WHERE id = ?", (post_id,)
+        ).fetchone()
+        try:
+            plats = list(json.loads((row[0] if row else None) or "[]"))
+        except Exception:
+            plats = []
+        for k in keys:
+            if k not in plats:
+                plats.append(k)
+        conn.execute(
+            "UPDATE scheduled_posts SET published_platforms = ? WHERE id = ?",
+            (json.dumps(sorted(plats)), post_id),
+        )
+    return plats
+
+
+def reset_yt_skip(post_id: int) -> None:
+    with get_conn() as conn:
+        conn.execute("UPDATE scheduled_posts SET yt_skip_count = 0 WHERE id = ?", (post_id,))
+
+
+# --- post listing (dashboard feed) ---
+
+def _complete_filter(project: str | None, fallback_required: set[str]) -> tuple[str, list]:
+    """SQL predicate (and params) that is true when a post has EVERY platform
+    required by its project in ``published_platforms``.
+
+    A count check would hide posts that have e.g. threads-ru but are missing a
+    failed instagram-ru, so this is set-based (one EXISTS per required key).
+    """
+    known = config.project_names()
+    parts: list[str] = []
+    params: list = []
+    for name in ([project] if project and project != "all" else known):
+        req = sorted(config.required_platforms(name) or fallback_required)
+        conds = " AND ".join(
+            "EXISTS (SELECT 1 FROM json_each(COALESCE(published_platforms, '[]')) WHERE value = ?)"
+            for _ in req
+        )
+        if name == config.DEFAULT_PROJECT and project == "all":
+            # Posts with an empty / unknown (legacy) project use the default
+            # project's requirements.
+            match = (
+                "(project = ? OR project IS NULL OR project = '' OR project NOT IN ("
+                + ",".join("?" for _ in known) + "))"
+            )
+            params += [name, *known]
+        else:
+            match = "project = ?"
+            params.append(name)
+        parts.append(f"({match} AND {conds})")
+        params += req
+    return ("(" + " OR ".join(parts) + ")" if parts else "0"), params
+
+
+def list_posts(status: str, project: str | None, page: int, per_page: int,
+               fallback_required: set[str] = frozenset()) -> tuple[list[dict], int]:
+    """Paginated feed. ``status``: 'all' | 'active' | any concrete status.
+
+    'active' = pending posts plus sent posts that are not yet published on
+    every platform their project requires.
+    """
+    offset = (page - 1) * per_page
+    proj_clause, proj_params = "", []
+    if project and project != "all":
+        proj_clause, proj_params = " AND project = ?", [project]
+
+    if status == "all":
+        where, params = f"1=1{proj_clause}", list(proj_params)
+    elif status == "active":
+        complete_sql, complete_params = _complete_filter(project, set(fallback_required))
+        where = f"(status = 'pending' OR (status = 'sent' AND NOT {complete_sql})){proj_clause}"
+        params = [*complete_params, *proj_params]
+    else:
+        where, params = f"status = ?{proj_clause}", [status, *proj_params]
+
+    with get_conn() as conn:
+        total = conn.execute(
+            f"SELECT COUNT(*) FROM scheduled_posts WHERE {where}", tuple(params)
+        ).fetchone()[0]
+        rows = conn.execute(
+            f"SELECT * FROM scheduled_posts WHERE {where} ORDER BY id ASC LIMIT ? OFFSET ?",
+            (*params, per_page, offset),
+        ).fetchall()
+    return [_row_to_post(r) for r in rows], total
+
+
+# --- background tasks (dashboard jobs) ---
+
+TASK_RUNNING = "running"
+TASK_TERMINAL = ("done", "error", "cancelled", "interrupted")
+
+
+def create_task(post_id: int, kind: str, params: dict | None, worker: str) -> int:
+    with get_conn() as conn:
+        cur = conn.execute(
+            "INSERT INTO tasks (post_id, kind, params, worker) VALUES (?, ?, ?, ?)",
+            (post_id, kind, json.dumps(params or {}), worker),
+        )
+        return cur.lastrowid
+
+
+def get_task(task_id: int) -> Optional[dict]:
+    with get_conn() as conn:
+        row = conn.execute("SELECT * FROM tasks WHERE id = ?", (task_id,)).fetchone()
+    return _row_to_task(row) if row else None
+
+
+def get_running_task(post_id: int, kind: str) -> Optional[dict]:
+    with get_conn() as conn:
+        row = conn.execute(
+            "SELECT * FROM tasks WHERE post_id = ? AND kind = ? AND status = ? "
+            "ORDER BY id DESC LIMIT 1",
+            (post_id, kind, TASK_RUNNING),
+        ).fetchone()
+    return _row_to_task(row) if row else None
+
+
+def get_latest_task(post_id: int, kind: str) -> Optional[dict]:
+    with get_conn() as conn:
+        row = conn.execute(
+            "SELECT * FROM tasks WHERE post_id = ? AND kind = ? ORDER BY id DESC LIMIT 1",
+            (post_id, kind),
+        ).fetchone()
+    return _row_to_task(row) if row else None
+
+
+def finish_task(task_id: int, status: str, result=None) -> None:
+    with get_conn() as conn:
+        conn.execute(
+            "UPDATE tasks SET status = ?, result = ?, updated_at = datetime('now') WHERE id = ?",
+            (status, json.dumps(result) if result is not None else None, task_id),
+        )
+
+
+def request_task_cancel(task_id: int) -> None:
+    with get_conn() as conn:
+        conn.execute(
+            "UPDATE tasks SET cancel_requested = 1, updated_at = datetime('now') WHERE id = ?",
+            (task_id,),
+        )
+
+
+def task_cancel_requested(task_id: int) -> bool:
+    with get_conn() as conn:
+        row = conn.execute("SELECT cancel_requested FROM tasks WHERE id = ?", (task_id,)).fetchone()
+    return bool(row and row[0])
+
+
+def list_running_tasks() -> list[dict]:
+    with get_conn() as conn:
+        rows = conn.execute("SELECT * FROM tasks WHERE status = ?", (TASK_RUNNING,)).fetchall()
+    return [_row_to_task(r) for r in rows]
+
+
+def interrupt_tasks(worker: str | None = None) -> int:
+    """Mark still-'running' tasks as interrupted (called on process start).
+
+    With ``worker`` only that worker's rows are touched; without it every
+    running task is (the dashboard is the only process that runs tasks).
+    """
+    with get_conn() as conn:
+        if worker:
+            cur = conn.execute(
+                "UPDATE tasks SET status = 'interrupted', updated_at = datetime('now') "
+                "WHERE status = ? AND worker = ?", (TASK_RUNNING, worker),
+            )
+        else:
+            cur = conn.execute(
+                "UPDATE tasks SET status = 'interrupted', updated_at = datetime('now') "
+                "WHERE status = ?", (TASK_RUNNING,),
+            )
+        return cur.rowcount
+
+
+def add_task_event(task_id: int, type_: str, message: str) -> int:
+    with get_conn() as conn:
+        cur = conn.execute(
+            "INSERT INTO task_events (task_id, type, message) VALUES (?, ?, ?)",
+            (task_id, type_, message),
+        )
+        return cur.lastrowid
+
+
+def get_task_events(task_id: int, after_id: int = 0) -> list[dict]:
+    with get_conn() as conn:
+        rows = conn.execute(
+            "SELECT id, type, message FROM task_events WHERE task_id = ? AND id > ? ORDER BY id",
+            (task_id, after_id),
+        ).fetchall()
+    return [dict(r) for r in rows]
+
+
+def prune_tasks(keep_days: int = 14) -> int:
+    """Delete finished tasks (and their events) older than ``keep_days``."""
+    with get_conn() as conn:
+        conn.execute("PRAGMA foreign_keys = ON")
+        old = conn.execute(
+            "SELECT id FROM tasks WHERE status != ? AND updated_at < datetime('now', ?)",
+            (TASK_RUNNING, f"-{int(keep_days)} days"),
+        ).fetchall()
+        ids = [r[0] for r in old]
+        if ids:
+            marks = ",".join("?" for _ in ids)
+            conn.execute(f"DELETE FROM task_events WHERE task_id IN ({marks})", ids)
+            conn.execute(f"DELETE FROM tasks WHERE id IN ({marks})", ids)
+        return len(ids)
+
+
+def _row_to_task(row) -> dict:
+    d = dict(row)
+    try:
+        d["params"] = json.loads(d.get("params") or "{}")
+    except Exception:
+        d["params"] = {}
     return d

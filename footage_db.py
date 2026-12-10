@@ -192,6 +192,11 @@ def index_size() -> int:
     return len(load_index())
 
 
+def index_mtime() -> float:
+    """Change marker of the index (file mtime). Raises OSError if missing."""
+    return os.path.getmtime(INDEX_PATH)
+
+
 def clip_abspath(record: dict) -> str:
     return os.path.join(FOOTAGE_DIR, record.get("file", ""))
 
