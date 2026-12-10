@@ -34,7 +34,7 @@ declared in [projects.json](projects.json).
    b-roll clips selected and ordered to match the script (via Gemini Vision
    frame tagging), optional per-project overlays (e.g. UFC mid-roll ad / banner), burned-in subtitles.
 6. **Publish** — pushes the finished post/video to whichever platforms the
-   project enables: Telegram channel, Instagram (Reels + carousels),
+   project enables: Telegram channel, Instagram Reels,
    YouTube Shorts, VK Clips.
 
 ---
@@ -62,9 +62,8 @@ declared in [projects.json](projects.json).
 | [projects.json](projects.json) | Per-project source, check interval, platform credentials/labels, and AI prompt overrides. |
 | [video_generator.py](video_generator.py) | Builds the short video: TTS, subtitles, clip selection/ordering, project-specific overlays, final ffmpeg assembly. |
 | [thumbnail_generator.py](thumbnail_generator.py) | Renders the YouTube thumbnail (hook text over a frame). |
-| [carousel_builder.py](carousel_builder.py) | Builds Instagram carousel slide images. |
 | [analyze_video.py](analyze_video.py) | Clip scoring/selection helpers (scene-change + text-overlay detection) used by `video_generator.py`. |
-| [instagram_publisher.py](instagram_publisher.py) / [instagram_carousel_publisher.py](instagram_carousel_publisher.py) | Instagram Graph API — Reels / carousel publishing. |
+| [instagram_publisher.py](instagram_publisher.py) | Instagram Graph API — Reels publishing. |
 | [youtube_publisher.py](youtube_publisher.py) | YouTube Data API v3 upload (Shorts). |
 | [vk_publisher.py](vk_publisher.py) | VK API — Clips upload + optional wall post. |
 | [github_uploader.py](github_uploader.py) | Uploads media to GitHub for public hosting (used where a public URL is required). |
@@ -72,7 +71,7 @@ declared in [projects.json](projects.json).
 | [redownload_active.py](redownload_active.py) | Utility to re-download missing/expired media for still-active posts. |
 
 ### Runtime directories / files (auto-created, gitignored)
-- `images/` — downloaded article images (`images/carousels/` for carousel slides)
+- `images/` — downloaded article images
 - `videos/` — per-article working dirs (`clips_*/`, `gen_*/`) with downloaded clips and assembled videos; `tts_manual/` for the dashboard's standalone TTS tool
 - `music/` — background music pool for video generation
 - `assets/` — static assets checked into the repo: EAST text-detection model, optional mid-roll ad/banner overlays for video generation
@@ -142,8 +141,8 @@ first to avoid Telegram `getUpdates` conflicts and port clashes on `:5003`.
 Open `http://localhost:5003`. Each detected article becomes a post card:
 review/edit the EN and RU text, generate a short video (with optional
 project-specific overlays),
-preview it, then publish per-platform (Telegram / Instagram / Instagram
-carousel / YouTube / VK) — separately for EN and RU where applicable. A
+preview it, then publish per-platform (Telegram / Instagram / YouTube / VK)
+— separately for EN and RU where applicable. A
 project tab bar filters posts by project. A standalone "paste text → TTS
 audio" tool is also available from the dashboard header.
 

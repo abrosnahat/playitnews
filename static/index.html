@@ -932,7 +932,6 @@
       .btn svg,
       .seg-btn svg,
       .meta-chip svg,
-      .car-row-label svg,
       .btn-section-label svg,
       .progress-label svg,
       .text-lang-label svg,
@@ -942,11 +941,6 @@
         flex-shrink: 0;
       }
       .seg-btn {
-        display: inline-flex;
-        align-items: center;
-        gap: 6px;
-      }
-      .car-row-label {
         display: inline-flex;
         align-items: center;
         gap: 6px;
@@ -1023,99 +1017,6 @@
         border-radius: 7px;
         padding: 5px 9px;
         white-space: nowrap;
-      }
-
-      /* ── Carousel preview ────────────────────────────────────── */
-      .car-preview {
-        display: flex;
-        flex-direction: column;
-        gap: 10px;
-      }
-      /* ── Carousel generation spoiler ─────────────────────────── */
-      .car-gen {
-        margin-top: 2px;
-      }
-      .car-gen > summary {
-        list-style: none;
-        cursor: pointer;
-        display: flex;
-        align-items: center;
-        gap: 7px;
-        font-size: 10.5px;
-        font-weight: 700;
-        text-transform: uppercase;
-        letter-spacing: 0.8px;
-        color: var(--text-dim);
-        user-select: none;
-      }
-      .car-gen > summary > svg {
-        width: 18px;
-        height: 18px;
-        flex-shrink: 0;
-      }
-      .car-gen > summary::-webkit-details-marker {
-        display: none;
-      }
-      .car-gen > summary:hover {
-        color: var(--text);
-      }
-      .car-gen > summary .car-gen-arrow {
-        margin-left: auto;
-        font-size: 10px;
-        opacity: 0.6;
-        transition: transform 0.15s;
-      }
-      .car-gen[open] > summary .car-gen-arrow {
-        transform: rotate(180deg);
-      }
-      .car-row {
-        display: flex;
-        flex-direction: column;
-        gap: 6px;
-      }
-      .car-row-label {
-        font-size: 11px;
-        color: var(--text-dim);
-        font-weight: 500;
-      }
-      .car-slides {
-        display: flex;
-        flex-wrap: wrap;
-        gap: 6px;
-      }
-      .car-slide-thumb {
-        display: inline-block;
-        width: 62px;
-        height: 78px;
-        border-radius: 8px;
-        overflow: hidden;
-        border: 1px solid var(--border-strong);
-        background: #000;
-        cursor: pointer;
-        position: relative;
-        transition: transform 0.15s;
-      }
-      .car-slide-thumb:hover {
-        transform: scale(1.06);
-      }
-      .car-slide-thumb video,
-      .car-slide-thumb img {
-        width: 100%;
-        height: 100%;
-        object-fit: cover;
-        display: block;
-        pointer-events: none;
-      }
-      .car-slide-vid .car-slide-play {
-        position: absolute;
-        inset: 0;
-        display: flex;
-        align-items: center;
-        justify-content: center;
-        color: #fff;
-        font-size: 18px;
-        text-shadow: 0 0 8px rgba(0, 0, 0, 0.8);
-        pointer-events: none;
       }
 
       /* ── Progress panel ──────────────────────────────────────── */
@@ -1366,7 +1267,6 @@
       }
       .gen-raw::-webkit-scrollbar { width: 5px; }
       .gen-raw::-webkit-scrollbar-thumb { background: var(--border-strong); border-radius: 3px; }
-      .gen-raw--tall { max-height: 260px; }
       .rl-line { color: var(--text-dim); }
       .rl-detail { color: rgba(255, 255, 255, 0.42); }
       .rl-done { color: var(--green); font-weight: 600; }
@@ -1877,12 +1777,8 @@
           '<svg viewBox="0 0 24 24" fill="currentColor" stroke="none"><path d="M12.79 16.5c-5.06 0-7.95-3.47-8.07-9.25h2.54c.08 4.24 1.95 6.04 3.43 6.41V7.25h2.39v3.66c1.46-.16 3-1.82 3.5-3.66h2.39a6.99 6.99 0 0 1-3.21 4.59c1.61.83 2.93 2.31 3.6 4.66h-2.63c-.52-1.63-1.93-2.89-3.65-3.08v3.08h-.69z"/></svg>',
         threads:
           '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22c5 0 8-3.5 8-9.5S17 3 12 3 4 6.5 4 12c0 3.5 1.8 6 5 7"/><path d="M9.5 12.2c0-2 1.2-3.4 3.2-3.4 2.3 0 3.3 1.6 3.3 4 0 3.3-2 5.7-5.3 5.7-2.6 0-4-1.3-4.4-2.8"/></svg>',
-        play:
-          '<svg viewBox="0 0 24 24" fill="currentColor" stroke="none"><polygon points="6 3 20 12 6 21 6 3"/></svg>',
         globe:
           '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><path d="M12 2a14.5 14.5 0 0 0 0 20 14.5 14.5 0 0 0 0-20"/><path d="M2 12h20"/></svg>',
-        camera:
-          '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14.5 4h-5L7 7H4a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2V9a2 2 0 0 0-2-2h-3l-2.5-3z"/><circle cx="12" cy="13" r="3"/></svg>',
         upload:
           '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" x2="12" y1="3" y2="15"/></svg>',
         gear:
@@ -1920,7 +1816,7 @@
       let totalPosts = 0;
       let posts = [];
       let activeSSE = null;
-      const progressLogs = {}; // postId -> { kind:'video'|'carousel', events:[{type,message}] }
+      const progressLogs = {}; // postId -> { kind:'video'|'publish', events:[{type,message}] }
       const _cardHashes = {}; // postId -> JSON fingerprint for dirty-check
 
       // ─── Load post list ────────────────────────────────────────────────────────
@@ -2258,59 +2154,6 @@
         <div class="btn-group">${pubBtns}</div>
       </div>`;
           }
-
-          // ─── Instagram CAROUSEL section ─────────────────────────────────────
-          const carEn = (p.carousel_paths_en || []).filter(Boolean);
-          const carRu = (p.carousel_paths_ru || []).filter(Boolean);
-          const carEnGalKey = `${p.id}-car-en`;
-          const carRuGalKey = `${p.id}-car-ru`;
-          _galleryMap[carEnGalKey] = carEn.map(
-            (x) => "/api/media?path=" + enc(x),
-          );
-          _galleryMap[carRuGalKey] = carRu.map(
-            (x) => "/api/media?path=" + enc(x),
-          );
-          const _isVid = (path) => /\.(mp4|mov|m4v)$/i.test(path);
-          const carThumb = (path, galKey, idx) => {
-            if (_isVid(path)) {
-              return `<span class="car-slide-thumb car-slide-vid" onclick="openGallery('${galKey}',${idx})" title="Video slide ${idx + 1}"><video muted playsinline preload="metadata"><source src="/api/media?path=${enc(path)}" type="video/mp4"></video><span class="car-slide-play">${ICON.play}</span></span>`;
-            }
-            return `<span class="car-slide-thumb" onclick="openGallery('${galKey}',${idx})"><img src="/api/media?path=${enc(path)}" alt="slide ${idx + 1}" loading="lazy"></span>`;
-          };
-          let carouselPreview = "";
-          if (carEn.length || carRu.length) {
-            const enRow = carEn.length
-              ? `<div class="car-row"><div class="car-row-label">🇬🇧 EN (${carEn.length})</div><div class="car-slides">${carEn.map((s, i) => carThumb(s, carEnGalKey, i)).join("")}</div></div>`
-              : "";
-            const ruRow = carRu.length
-              ? `<div class="car-row"><div class="car-row-label">🇷🇺 RU (${carRu.length})</div><div class="car-slides">${carRu.map((s, i) => carThumb(s, carRuGalKey, i)).join("")}</div></div>`
-              : "";
-            carouselPreview = `<div class="car-preview">${enRow}${ruRow}</div>`;
-          }
-          const pubSet = new Set(p.published_platforms || []);
-          const doneMark = (k) =>
-            pubSet.has(k)
-              ? ` <span class="pub-done" title="Already published">${ICON.check}</span>`
-              : "";
-          let carPubBtns = "";
-          if (carEn.length >= 2) {
-            carPubBtns += `<button class="btn btn-ig${pubSet.has("instagram-carousel") ? " btn-published" : ""}" onclick="publishTo(${p.id},'instagram-carousel',this)">${ICON.camera} Carousel EN${doneMark("instagram-carousel")}</button>`;
-          }
-          if (carRu.length >= 2) {
-            carPubBtns += `<button class="btn btn-ig${pubSet.has("instagram-carousel-ru") ? " btn-published" : ""}" onclick="publishTo(${p.id},'instagram-carousel-ru',this)">${ICON.camera} Carousel RU${doneMark("instagram-carousel-ru")}</button>`;
-          }
-          btnHtml += `<div class="btn-section">
-      <details class="car-gen">
-        <summary>${ICON.camera} Instagram Carousel<span class="car-gen-arrow">▼</span></summary>
-        ${carouselPreview}
-        <div class="btn-group" style="margin-top:6px;">
-          <button class="btn btn-primary" onclick="generateCarousel(${p.id},'both')">${ICON.camera} EN+RU</button>
-          <button class="btn btn-tinted" onclick="generateCarousel(${p.id},'en')">🇬🇧 EN only</button>
-          <button class="btn btn-tinted" onclick="generateCarousel(${p.id},'ru')">🇷🇺 RU only</button>
-        </div>
-      </details>
-      ${carPubBtns ? `<div class="btn-group" style="margin-top:4px;">${carPubBtns}</div>` : ""}
-    </div>`;
         }
 
         return `<div class="card" id="card-${p.id}" data-pid="${p.id}">
@@ -2389,7 +2232,7 @@
       }
 
       // ─── Progress engine ──────────────────────────────────────────────────────
-      // progressLogs[id] = { kind: 'video'|'carousel', events: [{type, message}] }
+      // progressLogs[id] = { kind: 'video'|'publish', events: [{type, message}] }
       const _rawOpen = {}; // postId -> raw-log <details> open state
 
       const VS_META = {
@@ -2554,8 +2397,6 @@
         vk:     { label: "VK",           icon: ICON.vk },
         th_en:  { label: "Threads EN",  icon: ICON.threads },
         th_ru:  { label: "Threads RU",  icon: ICON.threads },
-        car_en: { label: "Карусель EN",  icon: ICON.camera },
-        car_ru: { label: "Карусель RU",  icon: ICON.camera },
         finish: { label: "Готово",       icon: ICON.check },
       };
 
@@ -2579,8 +2420,6 @@
           case "vk":                   return ["vk"];
           case "threads":              return ["th_en"];
           case "threads-ru":           return ["th_ru"];
-          case "instagram-carousel":   return ["car_en"];
-          case "instagram-carousel-ru":return ["car_ru"];
           default: return [];
         }
       }
@@ -2612,13 +2451,10 @@
         [/creating threads container/i, ICON.threads, "Создание Threads-контейнера…"],
         [/published threads post/i, ICON.check, "Threads: опубликовано"],
         [/uploading video to threads/i, ICON.threads, "Загрузка в Threads…"],
-        [/uploading\s+\d+-slide carousel/i, ICON.camera, "Загрузка карусели…"],
-        [/building (en|ru) carousel/i, ICON.camera, "Сборка карусели…"],
-        [/slides ready/i, ICON.check, "Слайды готовы"],
         [/publishing to /i, ICON.upload, "Подготовка публикации…"],
       ];
 
-      // Maps a single publish message to the target it belongs to (en/ru, ig/yt/carousel).
+      // Maps a single publish message to the target it belongs to (en/ru, ig/yt).
       function _pubMsgTarget(m) {
         const s = (m || "").toLowerCase();
         const mm = s.match(/starting (instagram|youtube|vk|threads)\s+(en|ru)?\s*upload/);
@@ -2629,7 +2465,6 @@
           return mm[1] === "instagram" ? (ru ? "ig_ru" : "ig_en") : (ru ? "yt_ru" : "yt_en");
         }
         const ru = /\bru\b/.test(s);
-        if (/uploading\s+\d+-slide carousel to instagram/.test(s)) return ru ? "car_ru" : "car_en";
         if (/uploading reel to instagram/.test(s)) return ru ? "ig_ru" : "ig_en";
         if (/uploading short to youtube/.test(s)) return ru ? "yt_ru" : "yt_en";
         if (/uploading video to vk/.test(s)) return "vk";
@@ -2646,10 +2481,9 @@
         return null;
       }
 
-      // Which channel a detail/progress message belongs to: ig | yt | car
+      // Which channel a detail/progress message belongs to: ig | yt | vk | threads
       function _pubChannel(m) {
         const s = (m || "").toLowerCase();
-        if (/carousel|slides ready|building (en|ru) carousel/.test(s)) return "car";
         if (/youtube|short to youtube/.test(s)) return "yt";
         if (/\bvk\b|video to vk|vk video\.save/.test(s)) return "vk";
         if (/threads/.test(s)) return "threads";
@@ -2664,7 +2498,6 @@
           "Instagram EN": "ig_en", "YouTube EN": "yt_en",
           "Instagram RU": "ig_ru", "YouTube RU": "yt_ru",
           "VK": "vk",
-          "IG Carousel EN": "car_en", "IG Carousel RU": "car_ru",
         };
         const out = {};
         line.split(" | ").forEach((part) => {
@@ -2687,9 +2520,9 @@
           const seen = new Set();
           events.forEach((e) => {
             const m = e.message || "";
-            if (/instagram en upload|uploading reel to instagram(?! ru)|carousel to instagram en/i.test(m)) seen.add("ig_en");
+            if (/instagram en upload|uploading reel to instagram(?! ru)/i.test(m)) seen.add("ig_en");
             if (/youtube en upload|uploading short to youtube(?! ru)/i.test(m)) seen.add("yt_en");
-            if (/instagram ru upload|to instagram ru|carousel to instagram ru/i.test(m)) seen.add("ig_ru");
+            if (/instagram ru upload|to instagram ru/i.test(m)) seen.add("ig_ru");
             if (/youtube ru upload|to youtube ru/i.test(m)) seen.add("yt_ru");
             if (/vk ru upload|video to vk|vk video\.save/i.test(m)) seen.add("vk");
           });
@@ -2702,15 +2535,14 @@
         // ordered groups for per-target completion tracking (uploads run concurrently)
         const igOrder = targets.filter((t) => t === "ig_en" || t === "ig_ru");
         const ytOrder = targets.filter((t) => t === "yt_en" || t === "yt_ru");
-        const carOrder = targets.filter((t) => t === "car_en" || t === "car_ru");
         const vkOrder = targets.filter((t) => t === "vk");
 
         let finished = false, overallErr = false, uploadsStarted = false, started = false;
         let latestYt = null, resultLine = null;
-        let igDone = 0, ytDone = 0, carDone = 0, vkDone = 0;
+        let igDone = 0, ytDone = 0, vkDone = 0;
         const startedSet = new Set();
         // latest live activity text per channel (from detail logs)
-        const chanNow = { ig: null, yt: null, car: null, vk: null };
+        const chanNow = { ig: null, yt: null, vk: null, threads: null };
         let current = { icon: ICON.upload, text: "Запуск публикации…" };
 
         for (const e of events) {
@@ -2718,12 +2550,11 @@
           const m = (e.message || "").split("\n")[0];
           if (e.type === "done") { finished = true; resultLine = m.replace(/^[✅\s]*Done:\s*/i, ""); continue; }
           if (e.type === "error") { overallErr = true; current = { icon: ICON.x, text: m.replace(/^[❌⛔]\s*/, "") }; continue; }
-          if (/starting (instagram|youtube)[^\n]*upload|uploading reel to instagram|uploading short to youtube|uploading\s+\d+-slide carousel|starting vk[^\n]*upload|uploading video to vk/i.test(m)) uploadsStarted = true;
+          if (/starting (instagram|youtube)[^\n]*upload|uploading reel to instagram|uploading short to youtube|starting vk[^\n]*upload|uploading video to vk/i.test(m)) uploadsStarted = true;
           const tgt = _pubMsgTarget(m);
           if (tgt && targets.includes(tgt)) startedSet.add(tgt);
           if (/published instagram reel/i.test(m)) igDone++;
           if (/youtube upload complete/i.test(m)) ytDone++;
-          if (/carousel published|published \d+-slide carousel|carousel media_id/i.test(m)) carDone++;
           if (/vk:\s*видео загружено/i.test(m)) vkDone++;
           const ytp = m.match(/youtube upload:\s*(\d+)%/i);
           if (ytp) latestYt = +ytp[1];
@@ -2739,7 +2570,6 @@
         const tDone = {};
         igOrder.forEach((t, i) => (tDone[t] = i < igDone));
         ytOrder.forEach((t, i) => (tDone[t] = i < ytDone));
-        carOrder.forEach((t, i) => (tDone[t] = i < carDone));
         vkOrder.forEach((t, i) => (tDone[t] = i < vkDone));
 
         const resMap = _parsePubResult(resultLine);
@@ -2767,7 +2597,7 @@
             stages[t].substeps.push({ icon: ICON.check, text: "Готово", kind: "done" });
           } else if (startedSet.has(t) || uploadsStarted) {
             stages[t].status = "active";
-            const ch = t.startsWith("ig_") ? "ig" : t.startsWith("yt_") ? "yt" : t.startsWith("vk_") ? "vk" : "car";
+            const ch = t.startsWith("ig_") ? "ig" : t.startsWith("yt_") ? "yt" : t.startsWith("th_") ? "threads" : "vk";
             let live = chanNow[ch] || "Загрузка…";
             if ((t === "yt_en" || t === "yt_ru") && latestYt != null && !firstLiveYt) {
               live = "Загрузка… " + latestYt + "%";
@@ -2835,14 +2665,6 @@
     </div>`;
       }
 
-      function _renderSimpleLog(id, st) {
-        const rows = st.events.map(_rawLineHTML).join("");
-        return `<div class="gen gen--simple">
-      <div class="gen-top"><div class="gen-name">${ICON.camera}<span>Карусель</span></div></div>
-      <div class="gen-raw gen-raw--tall" id="genRaw_${id}">${rows}</div>
-    </div>`;
-      }
-
       function _computeState(st) {
         return st.kind === "publish"
           ? _computePubState(st.events, st.platform)
@@ -2852,7 +2674,6 @@
       function _renderProgress(id) {
         const st = progressLogs[id];
         if (!st || !st.events) return "";
-        if (st.kind === "carousel") return st.events.length ? _renderSimpleLog(id, st) : "";
         const s = _computeState(st);
         const steps = s.order.map((k) => {
           const stage = s.stages[k];
@@ -2966,23 +2787,7 @@
         let st = progressLogs[id];
         if (!st || !st.kind) st = progressLogs[id] = { kind: "video", events: [] };
         st.events.push({ type, message: message || "" });
-        if (st.kind === "carousel") {
-          const area = document.getElementById(`progressArea_${id}`);
-          if (area) area.innerHTML = _renderProgress(id);
-          const r = document.getElementById(`genRaw_${id}`);
-          if (r) r.scrollTop = r.scrollHeight;
-        } else {
-          _vpReconcile(id);
-        }
-      }
-
-      function _detectKind(events) {
-        for (const e of events) {
-          const m = e.message || "";
-          if (/carousel|slides?\b/i.test(m)) return "carousel";
-          if (/step\s*\d\/4|rendering[^\n]*video|searching youtube|writing scripts/i.test(m)) return "video";
-        }
-        return "video";
+        _vpReconcile(id);
       }
 
 
@@ -3092,109 +2897,6 @@
             _finishSSE(true);
           } else {
             _streamPush(id, "error", "Connection lost");
-            _finishSSE(false);
-          }
-        };
-      }
-
-      // ─── Generate Instagram carousel ──────────────────────────────────────────
-      async function generateCarousel(id, lang) {
-        const area = document.getElementById(`progressArea_${id}`);
-        if (!area) return;
-        progressLogs[id] = { kind: "carousel", events: [] };
-        _streamPush(id, "progress", "Запуск генерации карусели…");
-        const addLog = (msg, cls = "log-progress") => {
-          const type = cls === "log-error" ? "error" : cls === "log-done" ? "done" : "progress";
-          _streamPush(id, type, msg);
-        };
-
-        if (activeSSE) {
-          activeSSE.close();
-          activeSSE = null;
-        }
-
-        try {
-          const res = await fetch(`/api/posts/${id}/generate-carousel`, {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ lang }),
-          });
-          const data = await res.json();
-          if (data.error) {
-            addLog(`Error: ${data.error}`, "log-error");
-            if (res.status === 409) {
-              const logEl = document.getElementById(`gen_${id}`);
-              if (logEl) {
-                const btn = document.createElement("button");
-                btn.className = "btn btn-danger btn-sm";
-                btn.style.marginTop = "8px";
-                btn.innerHTML = ICON.refresh + " Reset & retry";
-                btn.onclick = async () => {
-                  btn.disabled = true;
-                  await fetch(`/api/posts/${id}/reset-task`, {
-                    method: "POST",
-                  });
-                  progressLogs[id] = { kind: "carousel", events: [] };
-                  generateCarousel(id, lang);
-                };
-                logEl.appendChild(btn);
-              }
-            }
-            return;
-          }
-        } catch (e) {
-          addLog(`Failed to start: ${e.message}`, "log-error");
-          return;
-        }
-
-        let taskDone = false;
-        let finished = false;
-        const _finishSSE = (withRefresh) => {
-          if (finished) return;
-          finished = true;
-          if (activeSSE) {
-            activeSSE.close();
-            activeSSE = null;
-          }
-          if (withRefresh) {
-            toast("Carousel ready!", "success");
-            setTimeout(() => refreshCard(id), 800);
-          }
-        };
-
-        activeSSE = new EventSource(`/api/posts/${id}/video-stream`);
-        activeSSE.onmessage = (ev) => {
-          let event;
-          try {
-            event = JSON.parse(ev.data);
-          } catch {
-            return;
-          }
-          if (event.type === "heartbeat") return;
-          const cls =
-            event.type === "error"
-              ? "log-error"
-              : event.type === "done"
-                ? "log-done"
-                : (event.message || "").startsWith("✅")
-                  ? "log-done"
-                  : "log-progress";
-          if (event.message && event.type !== "carousel_ready")
-            addLog(event.message, cls);
-          if (event.type === "done" || event.type === "carousel_ready")
-            taskDone = true;
-          if (
-            event.type === "closed" ||
-            event.type === "done" ||
-            event.type === "carousel_ready"
-          ) {
-            _finishSSE(true);
-          }
-        };
-        activeSSE.onerror = () => {
-          if (taskDone) _finishSSE(true);
-          else {
-            addLog("Connection lost", "log-error");
             _finishSSE(false);
           }
         };
@@ -4008,7 +3710,7 @@
             const data = await res.json();
             if (data.running || data.logs.length) {
               const events = data.logs.map((e) => ({ type: e.type, message: e.message }));
-              progressLogs[p.id] = { kind: _detectKind(events), events };
+              progressLogs[p.id] = { kind: "video", events };
               delete _cardHashes[p.id];
               const cardEl = document.getElementById(`card-${p.id}`);
               if (cardEl) {
@@ -4018,7 +3720,7 @@
               if (data.running) _reconnectSSE(p.id);
               continue;
             }
-            // No video/carousel task — check for an active publish task.
+            // No video task — check for an active publish task.
             const pres = await fetch(`/api/posts/${p.id}/publish-status`);
             const pdata = await pres.json();
             if (pdata.running || pdata.logs.length) {
