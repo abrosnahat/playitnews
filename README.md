@@ -67,7 +67,7 @@ declared in [projects.json](projects.json).
 | [youtube_publisher.py](youtube_publisher.py) | YouTube Data API v3 upload (Shorts). |
 | [vk_publisher.py](vk_publisher.py) | VK API — Clips upload + optional wall post. |
 | [github_uploader.py](github_uploader.py) | Uploads media to GitHub for public hosting (used where a public URL is required). |
-| [get_instagram_token.py](get_instagram_token.py), [get_youtube_token.py](get_youtube_token.py), [get_vk_token.py](get_vk_token.py) | One-shot OAuth/session helpers, run manually once per account. |
+| [get_youtube_token.py](get_youtube_token.py), [get_vk_token.py](get_vk_token.py), [get_threads_token.py](get_threads_token.py) | One-shot OAuth/session helpers, run manually once per account. |
 | [redownload_active.py](redownload_active.py) | Utility to re-download missing/expired media for still-active posts. |
 
 ### Runtime directories / files (auto-created, gitignored)
@@ -101,9 +101,10 @@ py -3.12 -m venv .venv
 All AI text generation ([ai_adapter.py](ai_adapter.py)) goes through Google's Gemini/Gemma API ([aistudio.google.com/apikey](https://aistudio.google.com/apikey)). Set `GEMINI_API_KEY` in `.env` (or `GEMINI_API_KEY_1`, `_2`, `_3`, … for multiple keys rotated automatically on quota errors — see [gemini_keys.py](gemini_keys.py)). `GEMINI_TEXT_MODEL` / `GEMINI_VIDEO_MODEL` select the models used for regular text vs. the heavier video-script generation.
 
 ### 4. Publishing platform credentials
-Configure whichever platforms a project needs. Values referenced from
-`projects.json` (via `*_env` keys or inline) come from `.env`:
-- **Instagram Graph API**: Business/Creator account + Facebook Page, app with `instagram_content_publish` permission → `INSTAGRAM_USER_ID` / `INSTAGRAM_ACCESS_TOKEN` (+ `_RU` variants). Helper: `get_instagram_token.py`.
+Configure whichever platforms a project needs. `projects.json` must only
+reference credentials by env-var name (`user_id_env`, `token_env`,
+`group_env`) — never inline secrets; the values live in `.env`:
+- **Instagram Graph API**: Business/Creator account + Facebook Page, app with `instagram_content_publish` permission → `INSTAGRAM_USER_ID` / `INSTAGRAM_ACCESS_TOKEN` (+ `_RU` variants), obtained as a long-lived token from the Meta App Dashboard (Instagram → API Setup).
 - **YouTube Data API v3**: `client_secrets.json` from Google Cloud Console + `get_youtube_token.py` to produce `youtube_token.json` (`_ru` variant for a second channel).
 - **VK API**: `VK_ACCESS_TOKEN` with `video` scope + `VK_GROUP_ID`. Helper: `get_vk_token.py`.
 

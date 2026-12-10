@@ -65,65 +65,25 @@ logging.basicConfig(
 )
 logging.getLogger("werkzeug").setLevel(logging.ERROR)
 
-# DB migration: add published_platforms column if missing
-try:
-    with db.get_conn() as _conn:
-        _conn.execute("ALTER TABLE scheduled_posts ADD COLUMN published_platforms TEXT DEFAULT '[]'")
-except Exception:
-    pass  # column already exists
+# Schema + one-time data migrations live in database.init_db() so every entry
+# point (main.py, webapp.py, redownload_active.py) sees the same schema.
+db.init_db()
 
-# One-time migration: posts that were already fully published before VK became
-# a required platform (>= 4 platforms) get 'vk' backfilled so the old backlog
-# doesn't flood the active feed now that VK is required for completion.
-try:
-    with db.get_conn() as _conn:
-        _conn.execute("CREATE TABLE IF NOT EXISTS app_migrations (name TEXT PRIMARY KEY)")
-        _done = _conn.execute(
-            "SELECT 1 FROM app_migrations WHERE name = 'vk_backfill_v1'"
-        ).fetchone()
-        if not _done:
-            _rows = _conn.execute(
-                """SELECT id, published_platforms FROM scheduled_posts
-                   WHERE json_array_length(COALESCE(published_platforms, '[]')) >= 4"""
-            ).fetchall()
-            for _r in _rows:
-                _plats = json.loads(_r[1] or "[]")
-                if "vk" not in _plats:
-                    _plats.append("vk")
-                    _conn.execute(
-                        "UPDATE scheduled_posts SET published_platforms = ? WHERE id = ?",
-                        (json.dumps(_plats), _r[0]),
-                    )
-            _conn.execute("INSERT INTO app_migrations (name) VALUES ('vk_backfill_v1')")
-except Exception:
-    logging.getLogger(__name__).exception("VK backfill migration failed")
+_PROJECT_ROOT = os.path.realpath(os.path.dirname(os.path.abspath(__file__)))
 
-# One-time migration: the active feed now checks that EVERY required platform
-# is published (not just a count). Posts that were complete under the old rule
-# but only lack 'threads-ru' (added as required later) get it backfilled so the
-# old backlog doesn't flood the feed.
-try:
-    with db.get_conn() as _conn:
-        _done = _conn.execute(
-            "SELECT 1 FROM app_migrations WHERE name = 'threads_ru_backfill_v1'"
-        ).fetchone()
-        if not _done:
-            for _r in _conn.execute(
-                "SELECT id, project, published_platforms FROM scheduled_posts "
-                "WHERE status = 'sent' AND id <= 12347"
-            ).fetchall():
-                _plats = json.loads(_r[2] or "[]")
-                _missing = (project_required_platforms(_r[1] or DEFAULT_PROJECT)
-                            or {"instagram", "instagram-ru", "youtube", "youtube-ru", "vk"}) - set(_plats)
-                if _missing == {"threads-ru"}:
-                    _plats.append("threads-ru")
-                    _conn.execute(
-                        "UPDATE scheduled_posts SET published_platforms = ? WHERE id = ?",
-                        (json.dumps(_plats), _r[0]),
-                    )
-            _conn.execute("INSERT INTO app_migrations (name) VALUES ('threads_ru_backfill_v1')")
-except Exception:
-    logging.getLogger(__name__).exception("threads-ru backfill migration failed")
+
+def _inside_project(path: str) -> str | None:
+    """Return the resolved absolute path if *path* is inside the project
+    directory, else None. Uses commonpath on realpath'ed values, so neither a
+    sibling dir with the same prefix (``playitnews2``) nor a symlink/``..``
+    escape passes the check."""
+    try:
+        full = os.path.realpath(os.path.abspath(path))
+        if os.path.commonpath([_PROJECT_ROOT, full]) != _PROJECT_ROOT:
+            return None
+    except ValueError:  # different drives on Windows
+        return None
+    return full
 
 @app.after_request
 def _ngrok_headers(response):
@@ -935,10 +895,9 @@ def api_delete_media(post_id: int):
     if not post:
         return jsonify({"error": "Post not found"}), 404
 
-    base = os.path.abspath(os.path.dirname(__file__))
-    full = os.path.abspath(path)
     # Security: only delete files inside the project directory.
-    if not full.startswith(base + os.sep) and full != base:
+    full = _inside_project(path)
+    if full is None:
         return jsonify({"error": "Refusing to delete file outside project"}), 403
 
     removed = db.remove_media_path(post_id, kind, path)
@@ -1034,10 +993,9 @@ async def _do_republish_en(post_id: int) -> None:
 @app.route("/api/media")
 def api_media():
     path = request.args.get("path", "")
-    base = os.path.abspath(os.path.dirname(__file__))
-    full = os.path.abspath(path)
     # Security: only serve files within the project directory
-    if not full.startswith(base):
+    full = _inside_project(path) if path else None
+    if full is None:
         abort(403)
     if not os.path.isfile(full):
         abort(404)
@@ -1056,6 +1014,10 @@ def api_media():
         except ValueError:
             abort(400)
         end = min(end, file_size - 1)
+        if start < 0 or start > end:
+            resp = Response(status=416)
+            resp.headers["Content-Range"] = f"bytes */{file_size}"
+            return resp
         length = end - start + 1
         with open(full, "rb") as f:
             f.seek(start)
@@ -1221,6 +1183,8 @@ def api_footage_mark(video_id):
             ))
         else:
             ok = fdb.mark_reviewed(record["id"], True)
+    except TimeoutError as e:
+        return jsonify({"error": str(e)}), 503
     except Exception as e:
         logging.getLogger(__name__).exception("footage review failed for %s", video_id)
         return jsonify({"error": str(e)}), 500
@@ -1247,6 +1211,8 @@ def api_footage_trim(video_id):
         duration = fdb.trim_video(record["id"], start, end)
     except ValueError as e:
         return jsonify({"error": str(e)}), 400
+    except TimeoutError as e:
+        return jsonify({"error": str(e)}), 503
     except Exception as e:
         logging.getLogger(__name__).exception("footage trim failed for %s", video_id)
         return jsonify({"error": str(e)}), 500
@@ -1266,8 +1232,16 @@ def api_footage_trim(video_id):
 def api_footage_delete(video_id):
     import footage_db as fdb
     record = fdb.find_record(video_id)
-    if record is None or not fdb.remove_video(record["id"]):
+    if record is None:
         return jsonify({"error": "clip not found"}), 404
+    try:
+        if not fdb.remove_video(record["id"]):
+            return jsonify({"error": "clip not found"}), 404
+    except TimeoutError as e:
+        return jsonify({"error": str(e)}), 503
+    except Exception as e:
+        logging.getLogger(__name__).exception("footage delete failed for %s", video_id)
+        return jsonify({"error": str(e)}), 500
     with _footage_cache_lock:
         _footage_cache["records"] = [r for r in _footage_cache["records"] if r["id"] != record["id"]]
         _footage_cache["total"] = max(0, _footage_cache["total"] - 1)
@@ -2352,7 +2326,6 @@ async def _do_publish_social(post_id: int, platform: str, post: dict, progress_c
 # ---------------------------------------------------------------------------
 
 if __name__ == "__main__":
-    db.init_db()
     os.makedirs("static", exist_ok=True)
     import socket
     local_ip = socket.gethostbyname(socket.gethostname())

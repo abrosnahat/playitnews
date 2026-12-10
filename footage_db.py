@@ -137,6 +137,12 @@ def slugify(text: str) -> str:
 # Index I/O
 # ---------------------------------------------------------------------------
 
+class IndexCorruptError(RuntimeError):
+    """index.json exists but cannot be parsed. Raised instead of returning an
+    empty index so that no caller can save_index([]) over the (recoverable)
+    corrupt file — restore it from a backup / the .corrupt_* copy first."""
+
+
 def load_index() -> list[dict]:
     try:
         with open(INDEX_PATH, "r", encoding="utf-8") as fh:
@@ -153,8 +159,16 @@ def load_index() -> list[dict]:
             data, _ = json.JSONDecoder().raw_decode(raw)
             logger.warning("index.json has trailing garbage (%s) — using the valid prefix", exc)
         except json.JSONDecodeError:
-            return []
-    return data if isinstance(data, list) else []
+            raise IndexCorruptError(
+                f"{INDEX_PATH} is not valid JSON ({exc}); refusing to treat it as empty — "
+                "restore it from a backup before any write"
+            ) from exc
+    if not isinstance(data, list):
+        raise IndexCorruptError(
+            f"{INDEX_PATH} does not contain a JSON list ({type(data).__name__}) — "
+            "restore it from a backup before any write"
+        )
+    return data
 
 
 def save_index(index: list[dict]) -> None:
@@ -203,41 +217,69 @@ _LOCK_PATH = os.path.join(FOOTAGE_DIR, "_index.lock")
 # Если лок держится дольше этого времени — считаем владельца умершим
 # (crash без уборки за собой) и снимаем лок принудительно.
 _LOCK_STALE_SECONDS = 6 * 3600
+# Точечные правки из дашборда (trim/relabel/delete/reviewed) не должны висеть
+# часами, пока идёт reindex_all — по таймауту отдаём понятную ошибку.
+_EDIT_LOCK_TIMEOUT = 120.0
+_LOCK_POLL_SECONDS = 2.0
 
 
 class _CrossProcessLock:
-    """Файловый мьютекс на index.json (между ПРОЦЕССАМи, не потоками)."""
+    """Файловый мьютекс на index.json (между ПРОЦЕССАМи, не потоками).
 
-    def __init__(self, path: str):
+    Любой цикл load_index() → изменение → save_index() обязан выполняться под
+    этим локом — иначе последний записавший тихо затирает чужие правки.
+    Поддерживает ``async with`` (event loop) и обычный ``with`` (sync-код из
+    Flask-потоков). ``timeout`` (сек) → TimeoutError вместо бесконечного ожидания.
+    """
+
+    def __init__(self, path: str = _LOCK_PATH, timeout: float | None = None):
         self.path = path
+        self.timeout = timeout
         self._held = False
+
+    def _try_acquire(self) -> bool:
+        try:
+            fd = os.open(self.path, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
+        except FileExistsError:
+            try:
+                age = time.time() - os.path.getmtime(self.path)
+            except OSError:
+                age = 0.0
+            if age > _LOCK_STALE_SECONDS:
+                logger.warning("Footage DB lock is stale (%.0fs old) — removing", age)
+                try:
+                    os.remove(self.path)
+                except OSError:
+                    pass
+            return False
+        os.write(fd, str(os.getpid()).encode())
+        os.close(fd)
+        self._held = True
+        return True
+
+    def _wait_step(self, started: float, warned: bool) -> bool:
+        """Common bookkeeping between acquire attempts; returns the new ``warned``."""
+        if self.timeout is not None and time.monotonic() - started >= self.timeout:
+            raise TimeoutError(
+                "Footage DB index is busy (another process is indexing) — try again later"
+            )
+        if not warned:
+            logger.info("Footage DB index is busy (another process is indexing) — waiting…")
+        return True
 
     async def acquire(self) -> None:
         setup_dirs()
-        warned = False
-        while True:
-            try:
-                fd = os.open(self.path, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
-                os.write(fd, str(os.getpid()).encode())
-                os.close(fd)
-                self._held = True
-                return
-            except FileExistsError:
-                try:
-                    age = time.time() - os.path.getmtime(self.path)
-                except OSError:
-                    age = 0.0
-                if age > _LOCK_STALE_SECONDS:
-                    logger.warning("Footage DB lock is stale (%.0fs old) — removing", age)
-                    try:
-                        os.remove(self.path)
-                    except OSError:
-                        pass
-                    continue
-                if not warned:
-                    logger.info("Footage DB index is busy (another process is indexing) — waiting…")
-                    warned = True
-                await asyncio.sleep(2.0)
+        started, warned = time.monotonic(), False
+        while not self._try_acquire():
+            warned = self._wait_step(started, warned)
+            await asyncio.sleep(_LOCK_POLL_SECONDS)
+
+    def acquire_sync(self) -> None:
+        setup_dirs()
+        started, warned = time.monotonic(), False
+        while not self._try_acquire():
+            warned = self._wait_step(started, warned)
+            time.sleep(_LOCK_POLL_SECONDS)
 
     def release(self) -> None:
         if not self._held:
@@ -252,7 +294,14 @@ class _CrossProcessLock:
         await self.acquire()
         return self
 
-    async def __aexit__(self, *exc_info) -> None:
+    async def __aexit__(self, *_exc) -> None:
+        self.release()
+
+    def __enter__(self) -> "_CrossProcessLock":
+        self.acquire_sync()
+        return self
+
+    def __exit__(self, *_exc) -> None:
         self.release()
 
 
@@ -1259,21 +1308,22 @@ def find_record(video_id: str) -> dict | None:
 def remove_video(video_id: str) -> bool:
     """Delete a mis-indexed clip entirely: removes the video file, its sidecar
     .json, and its entry from index.json. Use for clips that are simply wrong
-    and not worth keeping."""
-    index = load_index()
-    match = _locate(index, video_id)
-    if match is None:
-        logger.warning("remove_video: no record found for %r", video_id)
-        return False
-    path = clip_abspath(match)
-    for p in (path, os.path.splitext(path)[0] + ".json"):
-        try:
-            if os.path.exists(p):
-                os.remove(p)
-        except OSError as exc:
-            logger.warning("remove_video: could not delete %s: %s", p, exc)
-    index = [r for r in index if r is not match]
-    save_index(index)
+    and not worth keeping. Raises TimeoutError if the index is busy."""
+    with _CrossProcessLock(timeout=_EDIT_LOCK_TIMEOUT):
+        index = load_index()
+        match = _locate(index, video_id)
+        if match is None:
+            logger.warning("remove_video: no record found for %r", video_id)
+            return False
+        path = clip_abspath(match)
+        for p in (path, os.path.splitext(path)[0] + ".json"):
+            try:
+                if os.path.exists(p):
+                    os.remove(p)
+            except OSError as exc:
+                logger.warning("remove_video: could not delete %s: %s", p, exc)
+        index = [r for r in index if r is not match]
+        save_index(index)
     logger.info("Removed clip %s (%s) from footage DB", match.get("id"), match.get("file"))
     return True
 
@@ -1300,9 +1350,13 @@ def trim_video(video_id: str, start: float, end: float) -> float:
     """Cut a clip to [start, end] seconds in place (re-encoded for frame-accurate
     cuts), refresh its duration in index.json / sidecar and return the new
     duration. Raises ValueError for bad input / unknown clip, RuntimeError if
-    ffmpeg fails (the original file is left untouched in that case)."""
-    index = load_index()
-    record = _locate(index, video_id)
+    ffmpeg fails (the original file is left untouched in that case),
+    TimeoutError if the index is busy.
+
+    The (slow) ffmpeg re-encode touches only the clip file, so it runs without
+    the index lock; the index is re-read and updated under the lock afterwards
+    so a concurrent indexer's changes are never overwritten."""
+    record = find_record(video_id)
     if record is None:
         raise ValueError("clip not found")
     path = clip_abspath(record)
@@ -1333,11 +1387,17 @@ def trim_video(video_id: str, start: float, end: float) -> float:
             except OSError:
                 pass
 
-    record["duration"] = round(_probe_duration(path) or (end - start), 1)
-    _write_sidecar(record)
-    save_index(index)
-    logger.info("Trimmed %s to %.2f–%.2fs (%.1fs)", record["id"], start, end, record["duration"])
-    return record["duration"]
+    new_duration = round(_probe_duration(path) or (end - start), 1)
+    with _CrossProcessLock(timeout=_EDIT_LOCK_TIMEOUT):
+        index = load_index()
+        live = _locate(index, record["id"])
+        if live is None:  # removed by someone else while ffmpeg was running
+            raise ValueError("clip not found")
+        live["duration"] = new_duration
+        _write_sidecar(live)
+        save_index(index)
+    logger.info("Trimmed %s to %.2f–%.2fs (%.1fs)", record["id"], start, end, new_duration)
+    return new_duration
 
 
 async def relabel_video(
@@ -1354,7 +1414,25 @@ async def relabel_video(
     """Manually overwrite a clip's tags (when a human already knows the
     correct fighter/action/event) — moves the file to the right category
     folder and re-computes its embedding so search/scene-matching picks it up
-    correctly going forward."""
+    correctly going forward. Raises TimeoutError if the index is busy."""
+    async with _CrossProcessLock(timeout=_EDIT_LOCK_TIMEOUT):
+        return await _relabel_video_locked(
+            video_id, fighter, action, event, description,
+            clear_fighter, clear_action, clear_description, reviewed,
+        )
+
+
+async def _relabel_video_locked(
+    video_id: str,
+    fighter: list[str] | None,
+    action: list[str] | None,
+    event: str | None,
+    description: str | None,
+    clear_fighter: bool,
+    clear_action: bool,
+    clear_description: bool,
+    reviewed: bool | None,
+) -> bool:
     index = load_index()
     record = _locate(index, video_id)
     if record is None:
@@ -1402,17 +1480,19 @@ async def relabel_video(
 def mark_reviewed(video_id: str, reviewed: bool = True) -> bool:
     """Flag a clip as checked by a human (tags confirmed as correct) without
     touching its tags/embedding. Reviewed clips are hidden from the dashboard's
-    footage-review tab and skipped by ``reindex_all``."""
-    index = load_index()
-    record = _locate(index, video_id)
-    if record is None:
-        logger.warning("mark_reviewed: no record found for %r", video_id)
-        return False
-    record["reviewed"] = reviewed
-    if reviewed:
-        record.pop("needs_review", None)
-    _write_sidecar(record)
-    save_index(index)
+    footage-review tab and skipped by ``reindex_all``. Raises TimeoutError if
+    the index is busy."""
+    with _CrossProcessLock(timeout=_EDIT_LOCK_TIMEOUT):
+        index = load_index()
+        record = _locate(index, video_id)
+        if record is None:
+            logger.warning("mark_reviewed: no record found for %r", video_id)
+            return False
+        record["reviewed"] = reviewed
+        if reviewed:
+            record.pop("needs_review", None)
+        _write_sidecar(record)
+        save_index(index)
     return True
 
 
@@ -1470,15 +1550,16 @@ async def retag_video(video_id: str) -> bool:
     with the current prompt often fixes it since Vision calls aren't fully
     deterministic. For a clip you can already identify by eye, ``relabel_video``
     (no extra API call, no guessing) is more reliable."""
-    index = load_index()
-    record = _locate(index, video_id)
-    if record is None:
-        logger.warning("retag_video: no record found for %r", video_id)
-        return False
-    ok = await _retag_record(record)
-    if not ok:
-        return False
-    save_index(index)
+    async with _CrossProcessLock():
+        index = load_index()
+        record = _locate(index, video_id)
+        if record is None:
+            logger.warning("retag_video: no record found for %r", video_id)
+            return False
+        ok = await _retag_record(record)
+        if not ok:
+            return False
+        save_index(index)
     logger.info(
         "Retagged %s → fighters=%s actions=%s event=%r (%s)",
         record["id"], record.get("fighter"), record.get("action"), record.get("event"), record["file"],
@@ -1660,18 +1741,21 @@ def tag_orgs(channels: list[str] | None = None) -> dict[str, int]:
         logger.info("tag_orgs: %s → %d ids (%s)", ch, len(ids), org)
         for vid in ids:
             id_org.setdefault(vid, org)
-    index = load_index()
-    counts: dict[str, int] = {}
-    for rec in index:
-        org = id_org.get(rec.get("id"))
-        if org:
-            rec["org"] = org
-            counts[org] = counts.get(org, 0) + 1
-            dest = clip_abspath(rec)
-            if os.path.exists(dest):
-                with open(os.path.splitext(dest)[0] + ".json", "w", encoding="utf-8") as fh:
-                    json.dump(rec, fh, ensure_ascii=False, indent=2)
-    save_index(index)
+    # yt-dlp listing above is slow and index-independent; only the
+    # load→modify→save cycle needs the cross-process lock.
+    with _CrossProcessLock():
+        index = load_index()
+        counts: dict[str, int] = {}
+        for rec in index:
+            org = id_org.get(rec.get("id"))
+            if org:
+                rec["org"] = org
+                counts[org] = counts.get(org, 0) + 1
+                dest = clip_abspath(rec)
+                if os.path.exists(dest):
+                    with open(os.path.splitext(dest)[0] + ".json", "w", encoding="utf-8") as fh:
+                        json.dump(rec, fh, ensure_ascii=False, indent=2)
+        save_index(index)
     return counts
 
 

@@ -1,9 +1,14 @@
+import logging
 import sqlite3
 import json
 import re
 from datetime import datetime
 from typing import Optional
+
+import config
 from config import DB_PATH
+
+logger = logging.getLogger(__name__)
 
 
 def _normalize_tg_html(text: str | None) -> str | None:
@@ -48,6 +53,9 @@ def init_db() -> None:
                 notification_message_id INTEGER,
                 created_at TEXT DEFAULT (datetime('now'))
             );
+
+            -- Names of one-time data migrations that have already been applied
+            CREATE TABLE IF NOT EXISTS app_migrations (name TEXT PRIMARY KEY);
         """)
         # Migrations: add columns that may not exist in older databases
         _migrations = [
@@ -58,12 +66,66 @@ def init_db() -> None:
             "ALTER TABLE scheduled_posts ADD COLUMN generated_video_path_ru TEXT DEFAULT NULL",
             "ALTER TABLE scheduled_posts ADD COLUMN project TEXT DEFAULT 'gaming'",
             "ALTER TABLE seen_articles ADD COLUMN project TEXT DEFAULT 'gaming'",
+            # JSON array of platform keys already published (dashboard)
+            "ALTER TABLE scheduled_posts ADD COLUMN published_platforms TEXT DEFAULT '[]'",
         ]
         for _sql in _migrations:
             try:
                 conn.execute(_sql)
             except sqlite3.OperationalError:
                 pass  # column already exists
+
+        for name, fn in _ONE_TIME_MIGRATIONS:
+            try:
+                if conn.execute("SELECT 1 FROM app_migrations WHERE name = ?", (name,)).fetchone():
+                    continue
+                fn(conn)
+                conn.execute("INSERT INTO app_migrations (name) VALUES (?)", (name,))
+            except Exception:
+                logger.exception("Data migration %s failed", name)
+
+
+def _migrate_vk_backfill_v1(conn: sqlite3.Connection) -> None:
+    """Posts fully published before VK became a required platform (>= 4
+    platforms) get 'vk' backfilled so the old backlog doesn't flood the active
+    feed now that VK is required for completion."""
+    rows = conn.execute(
+        """SELECT id, published_platforms FROM scheduled_posts
+           WHERE json_array_length(COALESCE(published_platforms, '[]')) >= 4"""
+    ).fetchall()
+    for row in rows:
+        plats = json.loads(row[1] or "[]")
+        if "vk" not in plats:
+            plats.append("vk")
+            conn.execute(
+                "UPDATE scheduled_posts SET published_platforms = ? WHERE id = ?",
+                (json.dumps(plats), row[0]),
+            )
+
+
+def _migrate_threads_ru_backfill_v1(conn: sqlite3.Connection) -> None:
+    """The active feed checks that EVERY required platform is published (not
+    just a count). Posts complete under the old rule that only lack
+    'threads-ru' (added as required later) get it backfilled."""
+    legacy_required = {"instagram", "instagram-ru", "youtube", "youtube-ru", "vk"}
+    for row in conn.execute(
+        "SELECT id, project, published_platforms FROM scheduled_posts "
+        "WHERE status = 'sent' AND id <= 12347"
+    ).fetchall():
+        plats = json.loads(row[2] or "[]")
+        required = config.required_platforms(row[1] or config.DEFAULT_PROJECT) or legacy_required
+        if required - set(plats) == {"threads-ru"}:
+            plats.append("threads-ru")
+            conn.execute(
+                "UPDATE scheduled_posts SET published_platforms = ? WHERE id = ?",
+                (json.dumps(plats), row[0]),
+            )
+
+
+_ONE_TIME_MIGRATIONS = [
+    ("vk_backfill_v1", _migrate_vk_backfill_v1),
+    ("threads_ru_backfill_v1", _migrate_threads_ru_backfill_v1),
+]
 
 
 # --- seen articles ---
