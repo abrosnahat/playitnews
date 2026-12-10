@@ -494,7 +494,7 @@ def api_post(post_id: int):
     if not post:
         abort(404)
     post["generated_video_path"] = db.get_generated_video_path(post_id)
-    post["generated_video_path_ru"] = db.get_generated_video_path_ru(post_id)
+    post["generated_video_path_ru"] = db.get_generated_video_path(post_id, lang="ru")
     post["image_paths"] = [p for p in post.get("image_paths", []) if os.path.exists(p)]
     post["video_paths"] = [p for p in post.get("video_paths", []) if os.path.exists(p)]
     en_vid = post.get("generated_video_path")
@@ -838,7 +838,7 @@ def api_republish_ru(post_id: int):
     if not ru_text:
         return jsonify({"error": "No ru_post_text for this post"}), 400
     try:
-        _run_async(_do_republish_ru(post_id))
+        _run_async(_do_republish(post_id, "ru"))
         return jsonify({"success": True})
     except Exception as exc:
         logger.exception("Republish RU failed for post #%d", post_id)
@@ -920,51 +920,32 @@ def api_republish_en(post_id: int):
     if not en_text:
         return jsonify({"error": "No post_text for this post"}), 400
     try:
-        _run_async(_do_republish_en(post_id))
+        _run_async(_do_republish(post_id, "en"))
         return jsonify({"success": True})
     except Exception as exc:
         logger.exception("Republish EN failed for post #%d", post_id)
         return jsonify({"error": str(exc)}), 500
 
 
-async def _do_republish_ru(post_id: int) -> None:
+async def _do_republish(post_id: int, lang: str) -> None:
+    """Re-send a post's text + media to the project's Telegram channel for ``lang``."""
     post = db.get_scheduled_post(post_id)
     project = post.get("project") or DEFAULT_PROJECT
-    ru_text = post["ru_post_text"]
+    text = post["ru_post_text"] if lang == "ru" else post["post_text"]
     images  = [p for p in post.get("image_paths", [])  if os.path.exists(p)]
     raw_videos = [p for p in post.get("video_paths", []) if os.path.exists(p)]
     videos = _prepare_videos_for_tg(raw_videos, post_id=post_id)
-    ru_cr = platform_credentials(project, "telegram-ru")
-    ru_channel = ru_cr.get("channel") or ""
-    ru_footer = ru_cr.get("footer") or ru_channel
-    if not ru_channel:
-        raise ValueError(f"No Telegram RU channel configured for project '{project}'")
+    cr = platform_credentials(project, f"telegram-{lang}")
+    channel = cr.get("channel") or ""
+    footer = cr.get("footer") or channel
+    if not channel:
+        raise ValueError(f"No Telegram {lang.upper()} channel configured for project '{project}'")
     async with _make_bot() as bot:
         await _send_post_to_channel(
-            bot, ru_channel, ru_text, ru_footer,
+            bot, channel, text, footer,
             images, videos, post_id=post_id,
         )
-    logger.info("Post #%d republished to %s", post_id, ru_channel)
-
-
-async def _do_republish_en(post_id: int) -> None:
-    post = db.get_scheduled_post(post_id)
-    project = post.get("project") or DEFAULT_PROJECT
-    en_text = post["post_text"]
-    images  = [p for p in post.get("image_paths", [])  if os.path.exists(p)]
-    raw_videos = [p for p in post.get("video_paths", []) if os.path.exists(p)]
-    videos = _prepare_videos_for_tg(raw_videos, post_id=post_id)
-    en_cr = platform_credentials(project, "telegram-en")
-    en_channel = en_cr.get("channel") or ""
-    en_footer = en_cr.get("footer") or en_channel
-    if not en_channel:
-        raise ValueError(f"No Telegram EN channel configured for project '{project}'")
-    async with _make_bot() as bot:
-        await _send_post_to_channel(
-            bot, en_channel, en_text, en_footer,
-            images, videos, post_id=post_id,
-        )
-    logger.info("Post #%d republished to %s", post_id, en_channel)
+    logger.info("Post #%d republished to %s", post_id, channel)
 
 
 # ---------------------------------------------------------------------------
@@ -1411,7 +1392,7 @@ def api_create_manual_post():
         try:
             shutil.move(uploaded_path, final_path)
             db.remove_media_path(post_id, "video", uploaded_path)
-            db.add_video_path(post_id, final_path)
+            db.add_media_path(post_id, "video", final_path)
         except OSError:
             final_path = uploaded_path  # keep temp name on failure
 
@@ -1424,7 +1405,7 @@ def api_create_manual_post():
         try:
             shutil.move(img_path, final_img_path)
             db.remove_media_path(post_id, "image", img_path)
-            db.add_image_path(post_id, final_img_path)
+            db.add_media_path(post_id, "image", final_img_path)
         except OSError:
             pass
 
@@ -1440,7 +1421,7 @@ def api_create_manual_post():
                 _push(post_id, f"Downloading source video from YouTube…", "progress")
                 dest = _run_async(_fetch_manual_youtube_video(post_id, youtube_url))
                 if dest:
-                    db.add_video_path(post_id, dest)
+                    db.add_media_path(post_id, "video", dest)
                     _push(post_id, "Source video downloaded.", "progress")
                 else:
                     _push(post_id, "Could not download YouTube video — falling back to search.", "progress")
@@ -1876,7 +1857,7 @@ async def _generate_video(post_id: int, lang: str, include_images: bool = False,
                     hook_text=hook_ru,
                 )
                 if ru_path:
-                    db.set_generated_video_path_ru(post_id, ru_path)
+                    db.set_generated_video_path(post_id, ru_path, lang="ru")
                     progress(f"✅ RU video: {os.path.basename(ru_path)}")
                 else:
                     progress("❌ RU video generation failed", "error")
@@ -2026,7 +2007,7 @@ async def _do_publish_social(post_id: int, platform: str, post: dict, progress_c
         if progress_cb:
             progress_cb(msg, type_)
     en_path = db.get_generated_video_path(post_id)
-    ru_path = db.get_generated_video_path_ru(post_id)
+    ru_path = db.get_generated_video_path(post_id, lang="ru")
     project = post.get("project") or DEFAULT_PROJECT
 
     def _creds(key: str) -> dict:

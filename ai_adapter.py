@@ -216,90 +216,13 @@ SYSTEM_PROMPT = (
     "Transform Russian news articles into punchy, engaging English Telegram posts."
 )
 
-
-async def adapt_article_ru(title: str, body: str, prompt=None) -> str:
-    """
-    Создаёт русскоязычный Telegram-пост из русской статьи.
-
-    ``prompt`` — промпт проекта (projects.json → ai.post_text_ru). Без него
-    используется нейтральный промпт «про новости» без привязки к тематике.
-    """
-    _sys, _user = _prompt_parts(prompt)
-    default_system = (
-        "Ты опытный редактор новостей. Пишешь живые, увлекательные посты "
-        "для русскоязычной аудитории. Только русский язык в ответе."
-    )
-    if _user:
-        user_message = _render_prompt(_user, title=title, body=body[:4000])
-    else:
-        user_message = (
-            "Перепиши следующую новость как пост для русскоязычного Telegram-канала.\n"
-            "ВАЖНО: Весь ответ должен быть исключительно на русском языке.\n\n"
-            "Структура поста (строго в таком порядке):\n"
-            "1. <b>Заголовок</b> — цепляющий, с сутью новости. Можно добавить 1 эмодзи в конец заголовка.\n"
-            "2. Лид — 1–2 строки: что произошло и почему важно.\n"
-            "3. Детали списком через тире (—): ключевые факты, даты, участники — только то что есть в статье.\n"
-            "4. Реакции/контекст (если есть): цитаты, реакция аудитории, предыстория.\n"
-            "5. Итог — 1 строка с ожиданиями или выводом.\n"
-            "6. Пустая строка, затем 5–8 хэштегов через пробел.\n\n"
-            "Правила:\n"
-            "- Telegram HTML: <b>жирный</b> только для заголовка, <i>курсив</i> для одной ключевой детали\n"
-            "- Максимум 750 символов включая теги (будет добавлен футер, итого не более 900)\n"
-            "- Без упоминания источника\n\n"
-            f"Заголовок: {title}\n\nТекст:\n{body[:4000]}\n\n"
-            "Напиши Telegram-пост на русском:"
-        )
-
-    messages = [
-        {"role": "system", "content": (_sys or default_system)},
-        {"role": "user", "content": user_message},
-    ]
-
-    try:
-        content = await _call_llm_chat(messages, num_predict=8000, timeout=300)
-        post_text = _trim_post_text(_sanitize_telegram_html(_md_to_html(content)))
-        # Validate: must have more than just a headline + hashtags (>150 chars body)
-        body_only = re.sub(r'<[^>]+>', '', post_text).strip()
-        body_only = re.sub(r'#\S+', '', body_only).strip()
-        if not post_text or len(body_only) < 100:
-            logger.warning("Gemma (RU) вернул только заголовок (%d симв.), повтор с упрощённым промптом", len(post_text))
-            raise ValueError("too short")
-        logger.info("Gemma (RU) адаптировал статью: '%s' (%d симв.)", title[:60], len(post_text))
-        return post_text
-    except ValueError:
-        # Retry with a simpler prompt that the model can't misinterpret
-        simple_prompt = (
-            f"Напиши Telegram-пост об этой новости на русском языке.\n"
-            f"Начни с <b>заголовка</b>, затем 3–4 предложения о сути новости, затем хэштеги.\n\n"
-            f"Заголовок: {title}\n\nТекст: {body[:2000]}\n\nПост:"
-        )
-        try:
-            content = await _call_llm_chat(
-                [{"role": "user", "content": simple_prompt}],
-                num_predict=6000, timeout=300,
-            )
-            post_text = _trim_post_text(_sanitize_telegram_html(_md_to_html(content)))
-            if post_text:
-                logger.info("Gemma (RU) retry OK: '%s' (%d симв.)", title[:60], len(post_text))
-                return post_text
-        except Exception as exc2:
-            logger.error("Gemma (RU) retry failed: %s", exc2)
-        return f"<b>{title}</b>\n\n#новости"
-
-
-async def adapt_article(title: str, body: str, prompt=None) -> str:
-    """
-    Translate, rephrase, and adapt the Russian article into an English Telegram post.
-    Uses the Gemini API (requires ``GEMINI_API_KEY``).
-
-    ``prompt`` — the project's prompt (projects.json → ai.post_text_en). Without
-    it a topic-neutral "news" prompt is used.
-    """
-    _sys, _user = _prompt_parts(prompt)
-    if _user:
-        user_message = _render_prompt(_user, title=title, body=body[:4000])
-    else:
-        user_message = (
+# Per-language defaults for adapt_article(). Keys: system prompt, main user
+# prompt builder(title, body), simplified retry prompt builder, and the stub
+# returned when the LLM fails entirely.
+_ADAPT_DEFAULTS: dict[str, dict] = {
+    "en": {
+        "system": SYSTEM_PROMPT,
+        "user": lambda title, body: (
             "Transform the following Russian news article into an English Telegram post.\n"
             "IMPORTANT: Your entire response must be in English only.\n\n"
             "Post structure (follow this order):\n"
@@ -315,42 +238,95 @@ async def adapt_article(title: str, body: str, prompt=None) -> str:
             "- No emojis except in the headline. Do not mention the source website.\n\n"
             f"Title: {title}\n\nBody:\n{body[:4000]}\n\n"
             "Write the Telegram post now:"
-        )
+        ),
+        "retry": lambda title, body: (
+            f"Write a Telegram post in English about this news story.\n"
+            f"Start with <b>headline in bold</b>, then 3–4 sentences about the news, then hashtags.\n\n"
+            f"Title: {title}\n\nBody: {body[:2000]}\n\nPost:"
+        ),
+        "fallback": lambda title: f"{title}\n\n[AI processing failed. Please edit before publishing.]\n\n#news",
+    },
+    "ru": {
+        "system": (
+            "Ты опытный редактор новостей. Пишешь живые, увлекательные посты "
+            "для русскоязычной аудитории. Только русский язык в ответе."
+        ),
+        "user": lambda title, body: (
+            "Перепиши следующую новость как пост для русскоязычного Telegram-канала.\n"
+            "ВАЖНО: Весь ответ должен быть исключительно на русском языке.\n\n"
+            "Структура поста (строго в таком порядке):\n"
+            "1. <b>Заголовок</b> — цепляющий, с сутью новости. Можно добавить 1 эмодзи в конец заголовка.\n"
+            "2. Лид — 1–2 строки: что произошло и почему важно.\n"
+            "3. Детали списком через тире (—): ключевые факты, даты, участники — только то что есть в статье.\n"
+            "4. Реакции/контекст (если есть): цитаты, реакция аудитории, предыстория.\n"
+            "5. Итог — 1 строка с ожиданиями или выводом.\n"
+            "6. Пустая строка, затем 5–8 хэштегов через пробел.\n\n"
+            "Правила:\n"
+            "- Telegram HTML: <b>жирный</b> только для заголовка, <i>курсив</i> для одной ключевой детали\n"
+            "- Максимум 750 символов включая теги (будет добавлен футер, итого не более 900)\n"
+            "- Без упоминания источника\n\n"
+            f"Заголовок: {title}\n\nТекст:\n{body[:4000]}\n\n"
+            "Напиши Telegram-пост на русском:"
+        ),
+        "retry": lambda title, body: (
+            f"Напиши Telegram-пост об этой новости на русском языке.\n"
+            f"Начни с <b>заголовка</b>, затем 3–4 предложения о сути новости, затем хэштеги.\n\n"
+            f"Заголовок: {title}\n\nТекст: {body[:2000]}\n\nПост:"
+        ),
+        "fallback": lambda title: f"<b>{title}</b>\n\n#новости",
+    },
+}
+
+
+async def adapt_article(title: str, body: str, lang: str = "en", prompt=None) -> str:
+    """
+    Turn a Russian source article into a Telegram post.
+
+    ``lang='en'`` translates + adapts into English, ``lang='ru'`` writes a
+    Russian post. ``prompt`` — the project's prompt (projects.json →
+    ai.post_text_en / ai.post_text_ru). Without it a topic-neutral "news"
+    prompt is used. Falls back to a simplified prompt when the model returns
+    only a headline, and to a stub post when the LLM fails entirely.
+    """
+    defaults = _ADAPT_DEFAULTS.get(lang, _ADAPT_DEFAULTS["en"])
+    tag = lang.upper()
+    _sys, _user = _prompt_parts(prompt)
+    if _user:
+        user_message = _render_prompt(_user, title=title, body=body[:4000])
+    else:
+        user_message = defaults["user"](title, body)
 
     messages = [
-        {"role": "system", "content": (_sys or SYSTEM_PROMPT)},
+        {"role": "system", "content": (_sys or defaults["system"])},
         {"role": "user", "content": user_message},
     ]
 
     try:
         content = await _call_llm_chat(messages, num_predict=8000, timeout=300)
         post_text = _trim_post_text(_sanitize_telegram_html(_md_to_html(content)))
-        # Validate: must have more than just a headline + hashtags (>150 chars body)
+        # Validate: must have more than just a headline + hashtags (>100 chars body)
         body_only = re.sub(r'<[^>]+>', '', post_text).strip()
         body_only = re.sub(r'#\S+', '', body_only).strip()
         if not post_text or len(body_only) < 100:
-            logger.warning("Gemma (EN) вернул только заголовок (%d симв.), повтор с упрощённым промптом", len(post_text))
+            logger.warning("Gemma (%s) вернул только заголовок (%d симв.), повтор с упрощённым промптом",
+                           tag, len(post_text))
             raise ValueError("too short")
-        logger.info("Gemma адаптировал статью: '%s'  (%d симв.)", title[:60], len(post_text))
+        logger.info("Gemma (%s) адаптировал статью: '%s' (%d симв.)", tag, title[:60], len(post_text))
         return post_text
     except ValueError:
-        simple_prompt = (
-            f"Write a Telegram post in English about this news story.\n"
-            f"Start with <b>headline in bold</b>, then 3–4 sentences about the news, then hashtags.\n\n"
-            f"Title: {title}\n\nBody: {body[:2000]}\n\nPost:"
-        )
+        # Retry with a simpler prompt that the model can't misinterpret
         try:
             content = await _call_llm_chat(
-                [{"role": "user", "content": simple_prompt}],
+                [{"role": "user", "content": defaults["retry"](title, body)}],
                 num_predict=8000, timeout=300,
             )
             post_text = _trim_post_text(_sanitize_telegram_html(_md_to_html(content)))
             if post_text:
-                logger.info("Gemma (EN) retry OK: '%s' (%d симв.)", title[:60], len(post_text))
+                logger.info("Gemma (%s) retry OK: '%s' (%d симв.)", tag, title[:60], len(post_text))
                 return post_text
         except Exception as exc2:
-            logger.error("Gemma (EN) retry failed: %s", exc2)
-        return f"{title}\n\n[AI processing failed. Please edit before publishing.]\n\n#news"
+            logger.error("Gemma (%s) retry failed: %s", tag, exc2)
+        return defaults["fallback"](title)
 
 
 # Threads posts are capped at 500 chars (emoji counted as multi-byte) — stay
@@ -760,6 +736,83 @@ def _strip_cliche_opener(script: str) -> str:
     return script
 
 
+# Per-language default prompts for generate_video_script(): system prompt +
+# user-prompt builder(article_title, clean_text). Projects override these via
+# projects.json -> ai.video_script.{en,ru}.
+_SCRIPT_DEFAULTS: dict[str, dict] = {
+    "ru": {
+        "system": (
+        "Ты — сценарист вирусных YouTube Shorts в новостной нише."
+        "Твоя задача: создавать сверхдинамичные сценарии Shorts с высоким удержанием внимания."
+        "Без сленга, мата и фамильярности."
+        ),
+        "user": lambda article_title, clean_text: (
+        "Напиши ультракороткий сценарий озвучки для новости (формат Shorts/Reels) "
+        "по методу «лестницы интереса» — 5 блоков, где вопросы НЕ произносятся вслух, а сами "
+        "возникают в голове зрителя из-за того, как подана информация (недосказанность, интригующая деталь, обрыв мысли).\n\n"
+        "СТРУКТУРА (строго 5 блоков, идут один за другим БЕЗ заголовков/нумерации и БЕЗ единого вопросительного знака в тексте):\n"
+        "- Блок 1: УТВЕРЖДЕНИЕ-крючок по сути новости, которое само по себе рождает у зрителя вопрос «а что дальше?/почему?/как это возможно?» — но формулируется как факт или интригующая деталь, а не как вопрос\n"
+        "- Блок 2: закрывает вопрос, возникший после блока 1 (1 факт из новости), и сразу подаёт новую деталь, которая рождает следующий невысказанный вопрос\n"
+        "- Блок 3: закрывает вопрос из блока 2 (следующий факт) и подаёт деталь, рождающую ещё более острый невысказанный вопрос\n"
+        "- Блок 4: закрывает вопрос из блока 3 (следующий факт) и подаёт деталь, рождающую самый острый невысказанный вопрос\n"
+        "- Блок 5: закрывает последний вопрос финальным фактом-выводом — завершённое утверждение, ставит точку в истории\n\n"
+        "СТРОГИЕ ПРАВИЛА:\n"
+        "- Язык: ТОЛЬКО русский\n"
+        "- Длина: СТРОГО 45–60 слов на весь сценарий (18–25 секунд речи) — НЕЛЬЗЯ БОЛЬШЕ\n"
+        "- Только чистый текст — БЕЗ хэштегов, HTML, эмодзи, markdown, без пометок «Блок N»\n"
+        "- ЗАПРЕЩЕНО использовать вопросительные знаки и прямые вопросительные конструкции («что если…», «а вы знали…», «почему…?») — только повествовательные утверждения, которые сами намекают на вопрос\n"
+        "- каждый факт должен быть основан ТОЛЬКО на тексте новости\n"
+        "- никакой воды, каждая фраза двигает историю вперёд и оставляет недосказанность до следующей фразы\n"
+        "- Текст будет зачитан голосовым AI — пиши чёткими литературными предложениями\n"
+        "- стиль эмоциональный, как у топовых новостных Shorts каналов\n"
+        "- Блок 5 должен быть завершённым утвердительным предложением — НЕ обрывать на предлоге или союзе\n"
+        "- ЗАПРЕЩЕНО: мат, сленг, грубые выражения, фамильярное обращение\n"
+        "- ЗАПРЕЩЕНО начинать с избитых клише, особенно "
+        "«Забудьте всё, что вы знали…», «Забудьте о…», «Представьте…». "
+        "Крючок в блоке 1 должен быть оригинальным и конкретным по сути новости\n\n"
+        f"Заголовок: {article_title}\n\n"
+        f"Текст поста:\n{clean_text[:1800]}\n\n"
+        "Напиши сценарий из 5 блоков подряд, слитным текстом, без вопросительных знаков (СТРОГО 45–60 слов):"
+        ),
+    },
+    "en": {
+        "system": (
+        "You are a scriptwriter for viral YouTube Shorts in the news niche. "
+        "Your task: create ultra-dynamic Shorts scripts with high viewer retention. "
+        "No slang, no profanity, no familiar tone."
+        ),
+        "user": lambda article_title, clean_text: (
+        "Write an ultra-short narration script for a news piece (Shorts/Reels format) "
+        "using the 'curiosity ladder' method — 5 blocks where questions are NEVER spoken out loud, "
+        "but arise naturally in the viewer's mind because of how the information is withheld or teased.\n\n"
+        "STRUCTURE (strictly 5 blocks, run one after another, NO labels/numbering and NOT A SINGLE question mark in the text):\n"
+        "- Block 1: a HOOK STATEMENT about the news that naturally makes the viewer wonder 'what happens next / why / how' — phrased as a fact or intriguing detail, never as a question\n"
+        "- Block 2: resolves the implicit question from block 1 (1 fact from the article), then immediately drops a new detail that plants the next unspoken question\n"
+        "- Block 3: resolves the implicit question from block 2 (next fact), then plants an even sharper unspoken question\n"
+        "- Block 4: resolves the implicit question from block 3 (next fact), then plants the sharpest unspoken question\n"
+        "- Block 5: resolves the final implicit question with a closing fact — a complete statement that ends the story\n\n"
+        "STRICT RULES:\n"
+        "- Language: ENGLISH ONLY\n"
+        "- Length: STRICTLY 45–60 words for the whole script (18–25 seconds of speech) — DO NOT EXCEED\n"
+        "- Plain text only — NO hashtags, HTML, emojis, markdown, no 'Block N' labels\n"
+        "- FORBIDDEN to use question marks or direct question phrasing ('what if...', 'did you know...', 'why...?') — only declarative statements that imply the question\n"
+        "- every fact must be based ONLY on the article text\n"
+        "- no filler, every phrase must move the story forward and leave something unsaid until the next phrase\n"
+        "- The text will be read aloud by a voice AI — write clean, literary sentences\n"
+        "- Emotional style, like top news Shorts channels\n"
+        "- Block 5 must be a COMPLETE declarative sentence — NEVER cut off on a preposition or conjunction\n"
+        "- FORBIDDEN: profanity, slang, rude expressions, familiar tone\n"
+        "- FORBIDDEN to open with tired clichés, especially "
+        "'Forget everything you knew...', 'Forget about...', 'Imagine...'. "
+        "The hook in block 1 must be original and specific to the news itself\n\n"
+        f"Article title: {article_title}\n\n"
+        f"Post content:\n{clean_text[:1800]}\n\n"
+        "Write the 5-block script as one continuous flow of text, with no question marks (STRICTLY 45–60 words):"
+        ),
+    },
+}
+
+
 async def generate_video_script(post_text: str, article_title: str, lang: str = "en", prompt=None) -> str:
     """
     Generate a spoken narration script for TikTok/Reels/Shorts.
@@ -779,75 +832,9 @@ async def generate_video_script(post_text: str, article_title: str, lang: str = 
     clean_text = re.sub(r"\s{2,}", " ", clean_text).strip()
 
     _sys_ovr, _user_ovr = _prompt_parts(prompt, lang=lang)
-
-    if lang == "ru":
-        system_content = (
-            "Ты — сценарист вирусных YouTube Shorts в новостной нише."
-            "Твоя задача: создавать сверхдинамичные сценарии Shorts с высоким удержанием внимания."
-            "Без сленга, мата и фамильярности."
-        )
-        user_message = (
-            "Напиши ультракороткий сценарий озвучки для новости (формат Shorts/Reels) "
-            "по методу «лестницы интереса» — 5 блоков, где вопросы НЕ произносятся вслух, а сами "
-            "возникают в голове зрителя из-за того, как подана информация (недосказанность, интригующая деталь, обрыв мысли).\n\n"
-            "СТРУКТУРА (строго 5 блоков, идут один за другим БЕЗ заголовков/нумерации и БЕЗ единого вопросительного знака в тексте):\n"
-            "- Блок 1: УТВЕРЖДЕНИЕ-крючок по сути новости, которое само по себе рождает у зрителя вопрос «а что дальше?/почему?/как это возможно?» — но формулируется как факт или интригующая деталь, а не как вопрос\n"
-            "- Блок 2: закрывает вопрос, возникший после блока 1 (1 факт из новости), и сразу подаёт новую деталь, которая рождает следующий невысказанный вопрос\n"
-            "- Блок 3: закрывает вопрос из блока 2 (следующий факт) и подаёт деталь, рождающую ещё более острый невысказанный вопрос\n"
-            "- Блок 4: закрывает вопрос из блока 3 (следующий факт) и подаёт деталь, рождающую самый острый невысказанный вопрос\n"
-            "- Блок 5: закрывает последний вопрос финальным фактом-выводом — завершённое утверждение, ставит точку в истории\n\n"
-            "СТРОГИЕ ПРАВИЛА:\n"
-            "- Язык: ТОЛЬКО русский\n"
-            "- Длина: СТРОГО 45–60 слов на весь сценарий (18–25 секунд речи) — НЕЛЬЗЯ БОЛЬШЕ\n"
-            "- Только чистый текст — БЕЗ хэштегов, HTML, эмодзи, markdown, без пометок «Блок N»\n"
-            "- ЗАПРЕЩЕНО использовать вопросительные знаки и прямые вопросительные конструкции («что если…», «а вы знали…», «почему…?») — только повествовательные утверждения, которые сами намекают на вопрос\n"
-            "- каждый факт должен быть основан ТОЛЬКО на тексте новости\n"
-            "- никакой воды, каждая фраза двигает историю вперёд и оставляет недосказанность до следующей фразы\n"
-            "- Текст будет зачитан голосовым AI — пиши чёткими литературными предложениями\n"
-            "- стиль эмоциональный, как у топовых новостных Shorts каналов\n"
-            "- Блок 5 должен быть завершённым утвердительным предложением — НЕ обрывать на предлоге или союзе\n"
-            "- ЗАПРЕЩЕНО: мат, сленг, грубые выражения, фамильярное обращение\n"
-            "- ЗАПРЕЩЕНО начинать с избитых клише, особенно "
-            "«Забудьте всё, что вы знали…», «Забудьте о…», «Представьте…». "
-            "Крючок в блоке 1 должен быть оригинальным и конкретным по сути новости\n\n"
-            f"Заголовок: {article_title}\n\n"
-            f"Текст поста:\n{clean_text[:1800]}\n\n"
-            "Напиши сценарий из 5 блоков подряд, слитным текстом, без вопросительных знаков (СТРОГО 45–60 слов):"
-        )
-    else:
-        system_content = (
-            "You are a scriptwriter for viral YouTube Shorts in the news niche. "
-            "Your task: create ultra-dynamic Shorts scripts with high viewer retention. "
-            "No slang, no profanity, no familiar tone."
-        )
-        user_message = (
-            "Write an ultra-short narration script for a news piece (Shorts/Reels format) "
-            "using the 'curiosity ladder' method — 5 blocks where questions are NEVER spoken out loud, "
-            "but arise naturally in the viewer's mind because of how the information is withheld or teased.\n\n"
-            "STRUCTURE (strictly 5 blocks, run one after another, NO labels/numbering and NOT A SINGLE question mark in the text):\n"
-            "- Block 1: a HOOK STATEMENT about the news that naturally makes the viewer wonder 'what happens next / why / how' — phrased as a fact or intriguing detail, never as a question\n"
-            "- Block 2: resolves the implicit question from block 1 (1 fact from the article), then immediately drops a new detail that plants the next unspoken question\n"
-            "- Block 3: resolves the implicit question from block 2 (next fact), then plants an even sharper unspoken question\n"
-            "- Block 4: resolves the implicit question from block 3 (next fact), then plants the sharpest unspoken question\n"
-            "- Block 5: resolves the final implicit question with a closing fact — a complete statement that ends the story\n\n"
-            "STRICT RULES:\n"
-            "- Language: ENGLISH ONLY\n"
-            "- Length: STRICTLY 45–60 words for the whole script (18–25 seconds of speech) — DO NOT EXCEED\n"
-            "- Plain text only — NO hashtags, HTML, emojis, markdown, no 'Block N' labels\n"
-            "- FORBIDDEN to use question marks or direct question phrasing ('what if...', 'did you know...', 'why...?') — only declarative statements that imply the question\n"
-            "- every fact must be based ONLY on the article text\n"
-            "- no filler, every phrase must move the story forward and leave something unsaid until the next phrase\n"
-            "- The text will be read aloud by a voice AI — write clean, literary sentences\n"
-            "- Emotional style, like top news Shorts channels\n"
-            "- Block 5 must be a COMPLETE declarative sentence — NEVER cut off on a preposition or conjunction\n"
-            "- FORBIDDEN: profanity, slang, rude expressions, familiar tone\n"
-            "- FORBIDDEN to open with tired clichés, especially "
-            "'Forget everything you knew...', 'Forget about...', 'Imagine...'. "
-            "The hook in block 1 must be original and specific to the news itself\n\n"
-            f"Article title: {article_title}\n\n"
-            f"Post content:\n{clean_text[:1800]}\n\n"
-            "Write the 5-block script as one continuous flow of text, with no question marks (STRICTLY 45–60 words):"
-        )
+    defaults = _SCRIPT_DEFAULTS.get(lang, _SCRIPT_DEFAULTS["en"])
+    system_content = defaults["system"]
+    user_message = defaults["user"](article_title, clean_text)
 
     # Per-project override (projects.json) takes precedence over the defaults.
     if _user_ovr:

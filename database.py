@@ -205,38 +205,52 @@ def update_post_status(post_id: int, status: str) -> None:
         )
 
 
-def set_generated_video_path(post_id: int, path: str | None) -> None:
+_VIDEO_PATH_COL = {"en": "generated_video_path", "ru": "generated_video_path_ru"}
+_MEDIA_COL = {"image": "image_paths", "video": "video_paths"}
+
+
+def _video_col(lang: str) -> str:
+    try:
+        return _VIDEO_PATH_COL[lang]
+    except KeyError:
+        raise ValueError(f"lang must be one of {sorted(_VIDEO_PATH_COL)}, got {lang!r}") from None
+
+
+def _media_col(kind: str) -> str:
+    try:
+        return _MEDIA_COL[kind]
+    except KeyError:
+        raise ValueError(f"kind must be one of {sorted(_MEDIA_COL)}, got {kind!r}") from None
+
+
+def set_generated_video_path(post_id: int, path: str | None, lang: str = "en") -> None:
+    """Store the generated short's path for ``lang`` ('en' | 'ru')."""
+    col = _video_col(lang)
     with get_conn() as conn:
         conn.execute(
-            "UPDATE scheduled_posts SET generated_video_path = ? WHERE id = ?",
+            f"UPDATE scheduled_posts SET {col} = ? WHERE id = ?",
             (path, post_id),
         )
 
 
-def get_generated_video_path(post_id: int) -> str | None:
+def get_generated_video_path(post_id: int, lang: str = "en") -> str | None:
+    col = _video_col(lang)
     with get_conn() as conn:
         row = conn.execute(
-            "SELECT generated_video_path FROM scheduled_posts WHERE id = ?",
+            f"SELECT {col} FROM scheduled_posts WHERE id = ?",
             (post_id,),
         ).fetchone()
     return row[0] if row else None
 
 
-def set_generated_video_path_ru(post_id: int, path: str | None) -> None:
-    with get_conn() as conn:
-        conn.execute(
-            "UPDATE scheduled_posts SET generated_video_path_ru = ? WHERE id = ?",
-            (path, post_id),
-        )
-
-
-def get_generated_video_path_ru(post_id: int) -> str | None:
-    with get_conn() as conn:
-        row = conn.execute(
-            "SELECT generated_video_path_ru FROM scheduled_posts WHERE id = ?",
-            (post_id,),
-        ).fetchone()
-    return row[0] if row else None
+def _load_media_paths(conn: sqlite3.Connection, post_id: int, col: str) -> list[str] | None:
+    row = conn.execute(f"SELECT {col} FROM scheduled_posts WHERE id = ?", (post_id,)).fetchone()
+    if row is None:
+        return None
+    try:
+        return json.loads(row[0] or "[]")
+    except Exception:
+        return []
 
 
 def remove_media_path(post_id: int, kind: str, path: str) -> bool:
@@ -245,20 +259,10 @@ def remove_media_path(post_id: int, kind: str, path: str) -> bool:
     `kind` must be 'image' or 'video'. Returns True if the path was present
     and removed, False otherwise.
     """
-    if kind not in ("image", "video"):
-        raise ValueError(f"kind must be 'image' or 'video', got {kind!r}")
-    col = "image_paths" if kind == "image" else "video_paths"
+    col = _media_col(kind)
     with get_conn() as conn:
-        row = conn.execute(
-            f"SELECT {col} FROM scheduled_posts WHERE id = ?", (post_id,)
-        ).fetchone()
-        if row is None:
-            return False
-        try:
-            paths = json.loads(row[0] or "[]")
-        except Exception:
-            paths = []
-        if path not in paths:
+        paths = _load_media_paths(conn, post_id, col)
+        if paths is None or path not in paths:
             return False
         paths = [p for p in paths if p != path]
         conn.execute(
@@ -266,6 +270,24 @@ def remove_media_path(post_id: int, kind: str, path: str) -> bool:
             (json.dumps(paths), post_id),
         )
     return True
+
+
+def add_media_path(post_id: int, kind: str, path: str) -> None:
+    """Append a local file path to the post's image/video list (deduped).
+
+    `kind` must be 'image' or 'video'.
+    """
+    col = _media_col(kind)
+    with get_conn() as conn:
+        paths = _load_media_paths(conn, post_id, col)
+        if paths is None:
+            return
+        if path not in paths:
+            paths.append(path)
+        conn.execute(
+            f"UPDATE scheduled_posts SET {col} = ? WHERE id = ?",
+            (json.dumps(paths), post_id),
+        )
 
 
 def increment_yt_skip(post_id: int, added: int) -> int:
@@ -280,47 +302,6 @@ def increment_yt_skip(post_id: int, added: int) -> int:
             (post_id,),
         ).fetchone()
     return row[0] if row else added
-
-
-def add_video_path(post_id: int, path: str) -> None:
-    """Append a local video file path to the post's video_paths list (deduped)."""
-    with get_conn() as conn:
-        row = conn.execute(
-            "SELECT video_paths FROM scheduled_posts WHERE id = ?", (post_id,)
-        ).fetchone()
-        if row is None:
-            return
-        try:
-            paths = json.loads(row[0] or "[]")
-        except Exception:
-            paths = []
-        if path not in paths:
-            paths.append(path)
-        conn.execute(
-            "UPDATE scheduled_posts SET video_paths = ? WHERE id = ?",
-            (json.dumps(paths), post_id),
-        )
-
-
-def add_image_path(post_id: int, path: str) -> None:
-    """Append a local image file path to the post's image_paths list (deduped)."""
-    with get_conn() as conn:
-        row = conn.execute(
-            "SELECT image_paths FROM scheduled_posts WHERE id = ?", (post_id,)
-        ).fetchone()
-        if row is None:
-            return
-        try:
-            paths = json.loads(row[0] or "[]")
-        except Exception:
-            paths = []
-        if path not in paths:
-            paths.append(path)
-        conn.execute(
-            "UPDATE scheduled_posts SET image_paths = ? WHERE id = ?",
-            (json.dumps(paths), post_id),
-        )
-
 
 
 def set_notification_message_id(post_id: int, message_id: int) -> None:

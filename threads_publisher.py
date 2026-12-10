@@ -61,7 +61,7 @@ def _truncate_text(text: str) -> str:
     text = (text or "").strip()
     if len(text) <= _TEXT_MAX_LEN:
         return text
-    return text[:_TEXT_MAX_LEN - 1].rstrip() + "?"
+    return text[:_TEXT_MAX_LEN - 1].rstrip() + "…"
 
 
 async def publish_post(

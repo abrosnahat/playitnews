@@ -24,7 +24,7 @@ from telegram.ext import Application
 from telegram.request import HTTPXRequest
 
 import database as db
-from ai_adapter import adapt_article, adapt_article_ru, is_relevant
+from ai_adapter import adapt_article, is_relevant
 from bot import error_handler, send_admin_notification
 from config import (
     AUTO_APPROVE_TELEGRAM,
@@ -160,8 +160,8 @@ async def process_article(app: Application, article_url: str, article_title: str
 
     # Adapt via AI (English for main channel, Russian for second channel)
     post_text, ru_post_text = await asyncio.gather(
-        adapt_article(article.title, article.text, prompt=project_ai(project_name, "post_text_en")),
-        adapt_article_ru(article.title, article.text, prompt=project_ai(project_name, "post_text_ru")),
+        adapt_article(article.title, article.text, lang="en", prompt=project_ai(project_name, "post_text_en")),
+        adapt_article(article.title, article.text, lang="ru", prompt=project_ai(project_name, "post_text_ru")),
     )
 
     # Schedule the post (no delay — admin approves to publish immediately)
