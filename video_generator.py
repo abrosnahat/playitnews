@@ -27,13 +27,6 @@ import uuid
 from typing import Optional
 
 import aiohttp
-from dotenv import load_dotenv
-
-# Load .env BEFORE the module-level os.getenv() calls below.
-# Required because this module is imported in webapp.py before `config`
-# (which is the other place that calls load_dotenv()), so otherwise those
-# defaults would be used instead of .env values.
-load_dotenv()
 
 import scraper as _scraper
 import sources as _sources
@@ -41,6 +34,7 @@ import ai_adapter
 import config as _config
 from config import VIDEOS_DIR, YT_CLIP_SKIP, YT_MAX_FILESIZE
 import gemini_keys
+from settings import settings
 
 # Directory with royalty-free background music tracks (mp3/wav/flac/ogg/m4a)
 MUSIC_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "music")
@@ -92,12 +86,12 @@ except Exception:                                          # noqa: BLE001
 # Interactions API does NOT return HTTP 429 when a key's free-tier daily quota
 # is exhausted — it just hangs — so a timeout is treated like a quota error
 # and the next GEMINI_API_KEY_N is tried.
-_GEMINI_TTS_TIMEOUT_S = float(os.getenv("GEMINI_TTS_TIMEOUT_S", "45"))
+_GEMINI_TTS_TIMEOUT_S = settings.tts.gemini_timeout_s
 
 # Free tier allows only ~10 requests/day per key for gemini-3.8-flash-tts. When
 # every key is exhausted, fall back to the lite model (separate, larger quota)
 # and skip the primary model for a while so videos don't wait ~45 s per key.
-_GEMINI_TTS_FALLBACK_MODEL = os.getenv("GEMINI_TTS_FALLBACK_MODEL", "gemini-3.8-flash-lite-tts")
+_GEMINI_TTS_FALLBACK_MODEL = settings.tts.gemini_fallback_model
 _GEMINI_TTS_COOLDOWN_S = 3600.0
 _gemini_tts_primary_dead_until = 0.0
 
@@ -149,7 +143,7 @@ async def _gemini_tts_try_model(model: str, text: str, chosen_voice: str, style:
     max_key_attempts = max(gemini_keys.key_count(), 1)
     last_err: Exception | None = None
     for key_attempt in range(1, max_key_attempts + 1):
-        api_key = gemini_keys.get_current_key() or os.getenv("GEMINI_API_KEY") or os.getenv("GOOGLE_API_KEY")
+        api_key = gemini_keys.get_current_key() or _config.GEMINI_API_KEY
         if not api_key:
             raise RuntimeError(
                 "GEMINI_API_KEY (or GOOGLE_API_KEY) not set in .env — "
@@ -204,13 +198,11 @@ async def _gemini_tts_try_model(model: str, text: str, chosen_voice: str, style:
 
 # Active backend selector. "edge" = original edge-tts (default),
 # "gemini" = route through Gemini TTS.
-TTS_BACKEND = os.getenv("TTS_BACKEND", "edge").strip().lower()
-GEMINI_TTS_MODEL     = os.getenv(
-    "GEMINI_TTS_MODEL", "gemini-3.8-flash-tts",
-)
+TTS_BACKEND = settings.tts.backend
+GEMINI_TTS_MODEL     = settings.tts.gemini_model
 # Cheaper alternative with the same API: "gemini-3.8-flash-lite-tts"
-GEMINI_TTS_VOICE_EN  = os.getenv("GEMINI_TTS_VOICE_EN",  "Schedar")
-GEMINI_TTS_VOICE_RU  = os.getenv("GEMINI_TTS_VOICE_RU",  "Kore")
+GEMINI_TTS_VOICE_EN  = settings.tts.gemini_voice_en
+GEMINI_TTS_VOICE_RU  = settings.tts.gemini_voice_ru
 # Delivery direction for the narration (lively "reels/TikTok blogger" feel).
 # Passed as `speech_metadata.style`.
 # Gemini 3.8 TTS: the text is a verbatim transcript, so these are passed as
@@ -263,14 +255,14 @@ CTA_PHRASE_RU = "Подробности в нашем Telegram канале, с�
 # Opening hook card: a big headline (2–4 words, from the thumbnail-hook prompt)
 # burned over the first HOOK_CARD_SEC seconds of the video. Gives the viewer a
 # reason to stay before the narration even gets going. 0 disables.
-HOOK_CARD_SEC = float(os.getenv("HOOK_CARD_SEC", "1.8"))
+HOOK_CARD_SEC = settings.video.hook_card_sec
 _HOOK_FADE_SEC = 0.3
 
 MAX_SEGMENT_SEC = 4.0   # hard cap on any single shot / cut clip, in seconds
 
 # Max length of a single shot when footage comes from the local footage DB.
 # Scenes longer than this are split across the scene's alternate clips.
-_FOOTAGE_MAX_SHOT = min(float(os.getenv("FOOTAGE_MAX_SHOT_SEC", "3.0")), MAX_SEGMENT_SEC)
+_FOOTAGE_MAX_SHOT = min(settings.video.footage_max_shot_sec, MAX_SEGMENT_SEC)
 
 
 # yt-dlp cookie arguments — passes browser cookies to bypass YouTube bot check.
@@ -280,14 +272,7 @@ _FOOTAGE_MAX_SHOT = min(float(os.getenv("FOOTAGE_MAX_SHOT_SEC", "3.0")), MAX_SEG
 # (yt-dlp/yt-dlp#7271). To work around that, allow overriding via env:
 #   YT_COOKIES_FILE     — path to an exported cookies.txt (preferred on Windows)
 #   YT_COOKIES_BROWSER  — browser name for --cookies-from-browser (default: chrome)
-_YT_COOKIES_FILE = os.getenv("YT_COOKIES_FILE", "").strip()
-_YT_COOKIES_BROWSER = os.getenv("YT_COOKIES_BROWSER", "chrome").strip()
-if _YT_COOKIES_FILE:
-    _YT_COOKIE_ARGS = ["--cookies", _YT_COOKIES_FILE]
-elif _YT_COOKIES_BROWSER.lower() in ("", "none", "off", "0"):
-    _YT_COOKIE_ARGS = []
-else:
-    _YT_COOKIE_ARGS = ["--cookies-from-browser", _YT_COOKIES_BROWSER]
+_YT_COOKIE_ARGS = settings.video.yt_cookie_args
 
 # YouTube extractor args: player_client намеренно не задаём — явный
 # tv_downgraded,web_safari даёт "The page needs to be reloaded" с cookies;
@@ -401,7 +386,7 @@ def _probe_encoder(name: str) -> bool:
 
 
 def _detect_h264_encoder() -> str:
-    override = (os.getenv("VIDEO_ENCODER") or "").strip()
+    override = settings.video.encoder_override
     if override:
         return override
     try:
@@ -1002,14 +987,13 @@ def _detect_word_boundaries_from_audio(
 
 def _cf_word_timings(audio_path: str, language: str) -> list[tuple[float, float]]:
     """Word (start, end) timings from Cloudflare Workers AI Whisper. [] on any failure."""
-    account = os.getenv("CLOUDFLARE_ACCOUNT_ID", "").strip()
-    token = os.getenv("CLOUDFLARE_API_TOKEN", "").strip()
+    tts = settings.tts
+    account, token, model = tts.cf_account_id, tts.cf_api_token, tts.cf_whisper_model
     if not account or not token:
         return []
     import base64
     import time
     import httpx
-    model = os.getenv("CF_WHISPER_MODEL", "@cf/openai/whisper-large-v3-turbo").strip()
     url = f"https://api.cloudflare.com/client/v4/accounts/{account}/ai/run/{model}"
     with open(audio_path, "rb") as fp:
         audio_b64 = base64.b64encode(fp.read()).decode()
@@ -1984,10 +1968,8 @@ async def _download_yt_segment(
 # never breaks video generation.
 # ---------------------------------------------------------------------------
 
-GEMINI_VISION_MODEL = os.getenv("GEMINI_VISION_MODEL", "gemini-3.5-flash-lite")
-_FRAME_MATCH_VERIFY = (
-    os.getenv("FRAME_MATCH_VERIFY", "1").strip().lower() not in ("0", "false", "no", "off", "")
-)
+GEMINI_VISION_MODEL = settings.video.vision_model
+_FRAME_MATCH_VERIFY = settings.video.frame_match_verify
 
 
 def _extract_mid_frame(video_path: str, out_path: str) -> bool:
@@ -2023,7 +2005,7 @@ async def _gemini_vision_generate(prompt: str, image_bytes: bytes, mime_type: st
     max_key_attempts = max(gemini_keys.key_count(), 1)
     last_err: Exception | None = None
     for key_attempt in range(1, max_key_attempts + 1):
-        api_key = gemini_keys.get_current_key() or os.getenv("GEMINI_API_KEY") or os.getenv("GOOGLE_API_KEY")
+        api_key = gemini_keys.get_current_key() or _config.GEMINI_API_KEY
         if not api_key:
             raise RuntimeError("GEMINI_API_KEY (or GOOGLE_API_KEY) not set in .env")
         client = _genai.Client(api_key=api_key)
@@ -2275,17 +2257,16 @@ async def _clips_from_source(
 # Smart clip selection: pick the most visually active windows (scene cuts /
 # fast motion / action) instead of random positions. Disable with
 # SMART_CLIP_SELECTION=0 to fall back to the old random-bucket behaviour.
-_SMART_CLIPS = (os.getenv("SMART_CLIP_SELECTION", "1").strip().lower()
-                not in ("0", "false", "no", "off", ""))
+_SMART_CLIPS = settings.smart_clips.enabled
 
 # Tuning for smart clip scoring. A static text/title card produces near-zero
 # scene_scores; an editing cut produces a single big spike. To avoid picking
 # windows that merely *start* on a cut into a static screen we:
 #   * cap each sample so one cut spike can't "carry" an otherwise static window
 #   * penalise windows that are mostly static (many near-zero samples)
-_STATIC_SCORE   = float(os.getenv("SMART_STATIC_SCORE", "0.012"))   # below this = "static" frame
-_SPIKE_CAP      = float(os.getenv("SMART_SPIKE_CAP", "0.35"))       # clamp per-sample motion
-_STATIC_PENALTY = float(os.getenv("SMART_STATIC_PENALTY", "0.6"))   # weight of static-ratio penalty
+_STATIC_SCORE   = settings.smart_clips.static_score   # below this = "static" frame
+_SPIKE_CAP      = settings.smart_clips.spike_cap       # clamp per-sample motion
+_STATIC_PENALTY = settings.smart_clips.static_penalty   # weight of static-ratio penalty
 
 # Text-density penalty. Even action-packed windows sometimes contain big
 # title/lower-third/text-card frames. We densely sample frames across each
@@ -2297,27 +2278,23 @@ _STATIC_PENALTY = float(os.getenv("SMART_STATIC_PENALTY", "0.6"))   # weight of 
 # Needs opencv (cv2.dnn) + the EAST model file; if either is missing or a frame
 # can't be analysed it's treated as text-free (no penalty), so the pipeline
 # degrades gracefully.
-_TEXT_PENALTY   = float(os.getenv("SMART_TEXT_PENALTY", "0.7"))     # weight of text-ratio penalty
-_TEXT_TOPN      = int(os.getenv("SMART_TEXT_TOPN", "4"))            # candidate pool = n_clips * this
-_TEXT_PROBE_FPS = float(os.getenv("SMART_TEXT_PROBE_FPS", "2.0"))  # frames/sec sampled per window
-_TEXT_FRAME_W   = int(os.getenv("SMART_TEXT_FRAME_W", "320"))      # downscale width for frame extraction
-_EAST_MODEL     = os.getenv(
-    "SMART_EAST_MODEL",
-    os.path.join(os.path.dirname(os.path.abspath(__file__)),
-                 "assets", "frozen_east_text_detection.pb"),
-)
-_EAST_CONF      = float(os.getenv("SMART_EAST_CONF", "0.5"))       # min text-box confidence
-_EAST_SIZE      = int(os.getenv("SMART_EAST_SIZE", "320"))         # EAST input size (multiple of 32)
+_TEXT_PENALTY   = settings.smart_clips.text_penalty     # weight of text-ratio penalty
+_TEXT_TOPN      = settings.smart_clips.text_topn            # candidate pool = n_clips * this
+_TEXT_PROBE_FPS = settings.smart_clips.text_probe_fps  # frames/sec sampled per window
+_TEXT_FRAME_W   = settings.smart_clips.text_frame_w      # downscale width for frame extraction
+_EAST_MODEL     = settings.smart_clips.east_model
+_EAST_CONF      = settings.smart_clips.east_conf       # min text-box confidence
+_EAST_SIZE      = settings.smart_clips.east_size         # EAST input size (multiple of 32)
 # Text coverage (fraction of frame area inside text boxes) that we treat as
 # "definitely a text/title card" → normalised text signal of 1.0. Real title
 # cards cover ~0.10–0.45; gameplay is ~0.00. Tune via SMART_TEXT_FULL_COVER.
-_TEXT_FULL_COVER = float(os.getenv("SMART_TEXT_FULL_COVER", "0.10"))
+_TEXT_FULL_COVER = settings.smart_clips.text_full_cover
 # Normalised text signal at/above which a frame counts as "has text" when
 # building the busy-times map (0.5 ⇒ coverage ≥ 0.05).
-_TEXT_CLEAN_THR  = float(os.getenv("SMART_TEXT_CLEAN_THR", "0.5"))
+_TEXT_CLEAN_THR  = settings.smart_clips.text_clean_thr
 # Safety margin (s) added around a clip window when checking it against the
 # text map, so a clip never starts/ends right on a text flash.
-_TEXT_MARGIN     = float(os.getenv("SMART_TEXT_MARGIN", "0.4"))
+_TEXT_MARGIN     = settings.smart_clips.text_margin
 # EAST output layer names (frozen graph).
 _EAST_LAYERS = ["feature_fusion/Conv_7/Sigmoid", "feature_fusion/concat_3"]
 # Lazily-loaded singleton: None = not tried, False = unavailable, else cv2 net.
@@ -3307,7 +3284,7 @@ async def _clips_via_footage_db(
     vcfg = (_config.get_project(project).get("video") or {}) if project else {}
     if not vcfg.get("footage_db"):
         return None
-    if os.getenv("FOOTAGE_DB_ENABLED", "1") != "1":
+    if not settings.video.footage_db_enabled:
         return None
     import footage_db as _fdb   # lazy — avoids import cost when feature is off
     import planner as _planner

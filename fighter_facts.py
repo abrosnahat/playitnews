@@ -39,13 +39,15 @@ from bs4 import BeautifulSoup
 
 import ai_adapter
 import config
+from http_client import get_text
 from planner import _parse_scene_json
+from settings import settings
 
 logger = logging.getLogger(__name__)
 
 FACTS_DIR = os.path.join(config.BASE_DIR, "fighter_facts")
-TTL_SEC = float(os.getenv("FIGHTER_FACTS_TTL_DAYS", "14")) * 86400
-_POOL_SIZE = int(os.getenv("FIGHTER_FACTS_POOL", "14"))
+TTL_SEC = settings.facts.ttl_days * 86400
+_POOL_SIZE = settings.facts.pool_size
 _CACHE_VERSION = 2
 _WIKI_MAX_CHARS = 14000
 
@@ -54,7 +56,7 @@ _BROWSER_UA = (
     "(KHTML, like Gecko) Chrome/126 Safari/537.36"
 )
 # Wikimedia отдаёт 403 без контакта в User-Agent
-_WIKI_UA = "PlayItNewsFacts/1.0 (" + os.getenv("FIGHTER_FACTS_CONTACT", "https://t.me/playitnews") + ")"
+_WIKI_UA = "PlayItNewsFacts/1.0 (" + settings.facts.contact + ")"
 
 # Разделы статьи, которые не несут «историй» (или спорные для BLP)
 _WIKI_SKIP = {
@@ -79,18 +81,8 @@ def _norm(s: str) -> str:
 
 
 async def _get(session: aiohttp.ClientSession, url: str, *, ua: str, **params) -> str | None:
-    try:
-        async with session.get(
-            url, params=params or None, headers={"User-Agent": ua},
-            timeout=aiohttp.ClientTimeout(total=30),
-        ) as resp:
-            if resp.status != 200:
-                logger.debug("GET %s -> %s", url, resp.status)
-                return None
-            return await resp.text()
-    except Exception as e:
-        logger.warning("GET %s failed: %s", url, e)
-        return None
+    return await get_text(session, url, headers={"User-Agent": ua}, params=params,
+                          use_ssl_context=False, quiet=True)
 
 
 # ───────────────────────────── UFC.com ─────────────────────────────

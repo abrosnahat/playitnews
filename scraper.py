@@ -16,19 +16,16 @@ import logging
 import os
 import re
 import hashlib
-import ssl
 from dataclasses import dataclass, field
 from typing import Optional
 from urllib.parse import urljoin, urlparse
 
 import aiohttp
-import certifi
 from bs4 import BeautifulSoup
 
 from config import IMAGES_DIR, VIDEOS_DIR
-
-# Use certifi CA bundle; falls back to no-verify if still failing on macOS
-SSL_CONTEXT = ssl.create_default_context(cafile=certifi.where())
+from http_client import SSL_CONTEXT, get_text
+from settings import settings
 
 logger = logging.getLogger(__name__)
 
@@ -52,14 +49,7 @@ class Article:
 
 
 async def fetch(session: aiohttp.ClientSession, url: str) -> Optional[str]:
-    try:
-        async with session.get(url, headers=HEADERS, timeout=aiohttp.ClientTimeout(total=30), ssl=SSL_CONTEXT) as resp:
-            if resp.status == 200:
-                return await resp.text()
-            logger.warning("HTTP %s — %s", resp.status, url)
-    except Exception as exc:
-        logger.error("Ошибка загрузки страницы [%s]: %s", url, exc)
-    return None
+    return await get_text(session, url, headers=HEADERS)
 
 
 async def scrape_article(session: aiohttp.ClientSession, url: str) -> Optional[Article]:
@@ -375,14 +365,7 @@ async def _download_youtube_video(video_id: str) -> Optional[str]:
         env["PATH"] = os.pathsep.join(extra_paths) + os.pathsep + env.get("PATH", "")
     # yt-dlp cookie args, configurable via env (Chrome locks its cookie DB on Windows
     # while running — yt-dlp/yt-dlp#7271 — so allow YT_COOKIES_FILE / YT_COOKIES_BROWSER).
-    yt_cookies_file = os.getenv("YT_COOKIES_FILE", "").strip()
-    yt_cookies_browser = os.getenv("YT_COOKIES_BROWSER", "chrome").strip()
-    if yt_cookies_file:
-        cookie_args = ["--cookies", yt_cookies_file]
-    elif yt_cookies_browser.lower() in ("", "none", "off", "0"):
-        cookie_args = []
-    else:
-        cookie_args = ["--cookies-from-browser", yt_cookies_browser]
+    cookie_args = settings.video.yt_cookie_args
 
     # Require at least 720p when it exists, but don't fail on old/low-res source videos.
     fmt = (

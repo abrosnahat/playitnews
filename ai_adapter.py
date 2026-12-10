@@ -9,6 +9,7 @@ from config import (
     GEMINI_VIDEO_MODEL,
 )
 import gemini_keys
+from http_client import TransientHTTPError, retry_async
 
 logger = logging.getLogger(__name__)
 
@@ -23,8 +24,7 @@ async def _gemini_post_with_retry(url: str, body: dict, headers: dict, timeout: 
     Raises ``_GeminiQuotaExceeded`` immediately (no retry) on 429 /
     RESOURCE_EXHAUSTED — the caller handles that by rotating API keys.
     """
-    last_exc: Exception | None = None
-    for attempt in range(1, 4):   # up to 3 attempts
+    async def _post() -> dict:
         try:
             async with aiohttp.ClientSession() as session:
                 async with session.post(
@@ -34,25 +34,22 @@ async def _gemini_post_with_retry(url: str, body: dict, headers: dict, timeout: 
                     timeout=aiohttp.ClientTimeout(total=timeout),
                 ) as resp:
                     if resp.status == 429:
-                        text_body = await resp.text()
-                        raise _GeminiQuotaExceeded(text_body[:500])
-                    if resp.status >= 500 and attempt < 3:
-                        last_exc = Exception(f"HTTP {resp.status}")
-                        logger.warning("Gemini API %s (attempt %d/3), retrying…", resp.status, attempt)
-                        await asyncio.sleep(2 ** attempt)
-                        continue
+                        raise _GeminiQuotaExceeded((await resp.text())[:500])
+                    if resp.status >= 500:
+                        raise TransientHTTPError(resp.status)
                     resp.raise_for_status()
                     return await resp.json()
         except aiohttp.ClientResponseError as exc:
             if exc.status == 429:
                 raise _GeminiQuotaExceeded(str(exc)) from exc
-            if exc.status >= 500 and attempt < 3:
-                last_exc = exc
-                logger.warning("Gemini API %s (attempt %d/3), retrying…", exc.status, attempt)
-                await asyncio.sleep(2 ** attempt)
-                continue
+            if exc.status >= 500:
+                raise TransientHTTPError(exc.status) from exc
             raise
-    raise last_exc  # type: ignore[misc]
+
+    return await retry_async(
+        _post, attempts=3, label="Gemini API",
+        should_retry=lambda exc: isinstance(exc, TransientHTTPError),
+    )
 
 
 async def _gemini_chat(payload: dict, timeout: int) -> dict:

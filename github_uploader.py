@@ -19,21 +19,17 @@ import base64
 import json
 import logging
 import os
-import random
 import secrets
 import ssl
-import time
 import urllib.error
 import urllib.parse
 import urllib.request
 
-import certifi
-from dotenv import load_dotenv
-
-load_dotenv()
+from http_client import SSL_CONTEXT, TransientHTTPError, retry_sync
+from settings import settings
 
 logger = logging.getLogger(__name__)
-_SSL_CTX = ssl.create_default_context(cafile=certifi.where())
+_SSL_CTX = SSL_CONTEXT
 
 _API = "https://api.github.com"
 # We serve files via jsDelivr instead of raw.githubusercontent.com because
@@ -44,20 +40,22 @@ _API = "https://api.github.com"
 _RAW = "https://cdn.jsdelivr.net/gh"
 _MEDIA_DIR = "media"  # path inside the repo where files are stored
 
+# 409 = concurrent commit race on the branch tip (EN and RU publish in
+# parallel and both PUT to /contents/ at the same time); 403 = secondary
+# rate limit.
+_RETRY_CODES = frozenset({409, 403, 429, 500, 502, 503, 504})
+
 
 def _cfg() -> tuple[str, str]:
-    # Re-read .env on every call so that rotating GITHUB_MEDIA_TOKEN in the
-    # file takes effect without restarting the long-running webapp/main
-    # processes (load_dotenv at import time only fires once).
-    load_dotenv(override=True)
-    token = os.getenv("GITHUB_MEDIA_TOKEN", "").strip()
-    repo  = os.getenv("GITHUB_MEDIA_REPO", "").strip()
-    if not token or not repo:
+    # `settings` re-reads .env when it changes on disk, so rotating
+    # GITHUB_MEDIA_TOKEN takes effect without restarting webapp/main.
+    pub = settings.publishing
+    if not pub.github_media_token or not pub.github_media_repo:
         raise RuntimeError(
             "GitHub uploader not configured. Set GITHUB_MEDIA_TOKEN and "
             "GITHUB_MEDIA_REPO in .env (repo must be public)."
         )
-    return token, repo
+    return pub.github_media_token, pub.github_media_repo
 
 
 def _request(method: str, url: str, *, token: str, data: bytes | None = None,
@@ -71,22 +69,15 @@ def _request(method: str, url: str, *, token: str, data: bytes | None = None,
     }
     if headers:
         h.update(headers)
-    last_exc: Exception | None = None
-    for attempt in range(1, retries + 1):
+
+    def _once() -> tuple[int, bytes]:
         req = urllib.request.Request(url, data=data, method=method, headers=h)
         try:
             with urllib.request.urlopen(req, timeout=timeout, context=_SSL_CTX) as resp:
                 return resp.status, resp.read()
         except urllib.error.HTTPError as exc:
-            # Retry on transient errors and on 409 (concurrent commit race
-            # on the branch tip — happens when EN and RU publish in parallel
-            # and both PUT to /contents/ at the same time).
-            if exc.code in (409, 403, 429, 500, 502, 503, 504) and attempt < retries:
-                wait = min(2 ** attempt, 30) + random.uniform(0, 2)
-                logger.warning("GitHub %s %s: HTTP %s — retry %d/%d in %.1fs",
-                               method, url, exc.code, attempt, retries, wait)
-                time.sleep(wait)
-                continue
+            if exc.code in _RETRY_CODES:
+                raise TransientHTTPError(exc.code) from exc
             if exc.code == 401:
                 # Surface enough context to diagnose stale-token / wrong-token
                 # cases without leaking the secret itself.
@@ -97,18 +88,20 @@ def _request(method: str, url: str, *, token: str, data: bytes | None = None,
                     method, url, tok_fp, req_id,
                 )
             return exc.code, exc.read()
-        except (urllib.error.URLError, ssl.SSLError, ConnectionError, TimeoutError, OSError) as exc:
-            last_exc = exc
-            if attempt < retries:
-                wait = min(2 ** attempt, 30)
-                logger.warning("GitHub %s %s: %s — retry %d/%d in %ds",
-                               method, url, exc, attempt, retries, wait)
-                time.sleep(wait)
-                continue
-            raise
-    if last_exc:
-        raise last_exc
-    raise RuntimeError("GitHub request failed without exception")
+
+    def _should_retry(exc: BaseException) -> bool:
+        return isinstance(exc, (TransientHTTPError, urllib.error.URLError, ssl.SSLError,
+                                ConnectionError, TimeoutError, OSError))
+
+    try:
+        return retry_sync(_once, attempts=retries, should_retry=_should_retry,
+                          jitter=2.0, label=f"GitHub {method} {url}")
+    except TransientHTTPError as exc:
+        # Out of retries on a retryable status — hand the status back to the
+        # caller the same way non-retryable HTTP errors are reported.
+        http_exc = exc.__cause__
+        body = http_exc.read() if isinstance(http_exc, urllib.error.HTTPError) else b""
+        return exc.status, body
 
 
 def _default_branch(token: str, repo: str) -> str:

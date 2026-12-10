@@ -55,6 +55,8 @@ import aiohttp
 
 import config
 import gemini_keys
+from http_client import TransientHTTPError, retry_async
+from settings import settings
 
 logger = logging.getLogger(__name__)
 
@@ -69,14 +71,7 @@ DEFAULT_CHANNEL = "https://www.youtube.com/@UFCEurasia/shorts"
 # Архив (_archive.txt) общий для всех каналов — одинаковый video id, встреченный на
 # двух каналах (репост), скачивается только один раз. Переопределяется через
 # FOOTAGE_CHANNELS (через запятую) или --channel в CLI.
-CHANNELS: list[str] = [
-    c.strip() for c in os.getenv("FOOTAGE_CHANNELS", "").split(",") if c.strip()
-] or [
-    DEFAULT_CHANNEL,
-    "https://www.youtube.com/@ufc/shorts",
-    "https://www.youtube.com/@PFLMMA/shorts",
-    "https://www.youtube.com/@RAFwrestling/shorts",
-]
+CHANNELS: list[str] = list(settings.footage.channels)
 
 CATEGORY_DIRS = ("fighters", "events", "actions", "misc")
 
@@ -87,19 +82,19 @@ STANDARD_ACTIONS = [
     "weigh_in", "training", "celebration", "crowd", "highlight",
 ]
 
-EMBED_MODEL = os.getenv("FOOTAGE_EMBED_MODEL", "gemini-embedding-001")
-EMBED_DIM = int(os.getenv("FOOTAGE_EMBED_DIM", "768"))
+EMBED_MODEL = settings.footage.embed_model
+EMBED_DIM = settings.footage.embed_dim
 # Минимальный итоговый score, при котором клип считается подходящим сцене
-MIN_MATCH_SCORE = float(os.getenv("FOOTAGE_MIN_SCORE", "0.45"))
+MIN_MATCH_SCORE = settings.footage.min_score
 # Предпочтение свежим клипам: бонус линейно падает от FOOTAGE_RECENCY_BONUS (сегодня)
 # до 0 за FOOTAGE_RECENCY_DAYS дней. Применяется только к клипам, уже прошедшим порог.
-RECENCY_BONUS = float(os.getenv("FOOTAGE_RECENCY_BONUS", "0.12"))
-RECENCY_DAYS = float(os.getenv("FOOTAGE_RECENCY_DAYS", "730"))
+RECENCY_BONUS = settings.footage.recency_bonus
+RECENCY_DAYS = settings.footage.recency_days
 
 # Пейсинг Gemini-вызовов при индексации: free tier = 15 RPM на ключ.
 # Держим 12 вызовов/мин (запас на ретраи), чтобы не ловить 429 и не
 # крутить ротацию ключей вхолостую. Настраивается через FOOTAGE_INDEX_RPM.
-INDEX_RPM = float(os.getenv("FOOTAGE_INDEX_RPM", "12"))
+INDEX_RPM = settings.footage.index_rpm
 _MIN_CALL_INTERVAL = 60.0 / max(INDEX_RPM, 0.1)
 _last_api_call = 0.0
 
@@ -335,15 +330,21 @@ async def _embed_batch_once(texts: list[str], task_type: str, api_key: str) -> l
         ]
     }
     headers = {"x-goog-api-key": api_key, "Content-Type": "application/json"}
-    async with aiohttp.ClientSession() as session:
-        async with session.post(
-            url, json=body, headers=headers,
-            timeout=aiohttp.ClientTimeout(total=120),
-        ) as resp:
-            if resp.status == 429:
-                raise _QuotaExceeded((await resp.text())[:300])
-            resp.raise_for_status()
-            data = await resp.json()
+
+    async def _post() -> dict:
+        async with aiohttp.ClientSession() as session:
+            async with session.post(
+                url, json=body, headers=headers,
+                timeout=aiohttp.ClientTimeout(total=120),
+            ) as resp:
+                if resp.status == 429:
+                    raise _QuotaExceeded((await resp.text())[:300])
+                if resp.status >= 500:
+                    raise TransientHTTPError(resp.status)
+                resp.raise_for_status()
+                return await resp.json()
+
+    data = await retry_async(_post, attempts=3, label="Gemini embeddings")
     return [_normalize(e.get("values", [])) for e in data.get("embeddings", [])]
 
 
@@ -974,14 +975,14 @@ async def _index_videos_locked(limit: int | None = None) -> int:
 # applies when we actually know who the story is about (``story_subjects``
 # non-empty) and the candidate has an explicit named fighter tag that matches
 # none of them — generic/untagged action footage is never penalized.
-_OFF_TOPIC_PENALTY = float(os.getenv("FOOTAGE_OFF_TOPIC_PENALTY", "0.35"))
+_OFF_TOPIC_PENALTY = settings.footage.off_topic_penalty
 # Смягчённый штраф: клип с нужным бойцом, но ещё и с ПОСТОРОННИМ именным бойцом из другой
 # истории (напр. Ян vs Фейбер 2018 в сюжете про Ян — Двалишвили). Применяется только
 # когда в сюжете названо ≥2 бойцов (матчап), и не трогает клипы, где все теги — из сюжета.
-_FOREIGN_COFIGHTER_PENALTY = float(os.getenv("FOOTAGE_FOREIGN_COFIGHTER_PENALTY", "0.3"))
+_FOREIGN_COFIGHTER_PENALTY = settings.footage.foreign_cofighter_penalty
 # Бонус клипу, где есть ≥2 бойцов из сцены вместе (сам матчап: Ян + Двалишвили), а не
 # один боец из старого боя с кем-то другим.
-_MATCHUP_BONUS = float(os.getenv("FOOTAGE_MATCHUP_BONUS", "0.2"))
+_MATCHUP_BONUS = settings.footage.matchup_bonus
 # Открывающая сцена (hook) — первые 1.5–2 с решают, свайпнут ролик или нет.
 # Для сцены 0 даём бонус «ударным» клипам (нокаут, удар, тейкдаун, стердаун,
 # празднование), чтобы ролик не начинался с интервью/пресс-конференции.
@@ -989,9 +990,9 @@ _HOOK_ACTIONS = frozenset({
     "knockout", "punch", "kick", "takedown", "submission", "staredown",
     "faceoff", "celebration", "highlight", "walkout",
 })
-_HOOK_ACTION_BONUS = float(os.getenv("FOOTAGE_HOOK_BONUS", "0.3"))
+_HOOK_ACTION_BONUS = settings.footage.hook_bonus
 # Сколько запасных кандидатов возвращать на сцену (для дробления длинных планов)
-_ALTERNATES_PER_SCENE = int(os.getenv("FOOTAGE_ALTERNATES", "4"))
+_ALTERNATES_PER_SCENE = settings.footage.alternates_per_scene
 
 
 # Сюжет про НЕ-UFC организацию (RAF и т.п.): база в основном состоит из клипов UFC,
@@ -1025,9 +1026,9 @@ _ORG_PROFILES: tuple[dict, ...] = (
     },
 )
 _UFC_RE = re.compile(r"\bUFC\b|\bUFN\b|octagon|\bЮФС\b|\bUFS\b", re.I)
-_ORG_MATCH_BONUS = float(os.getenv("FOOTAGE_ORG_MATCH_BONUS", "0.5"))
-_ORG_UFC_PENALTY = float(os.getenv("FOOTAGE_ORG_UFC_PENALTY", "0.6"))
-_ORG_OFF_ACTION_PENALTY = float(os.getenv("FOOTAGE_ORG_OFF_ACTION_PENALTY", "0.3"))
+_ORG_MATCH_BONUS = settings.footage.org_match_bonus
+_ORG_UFC_PENALTY = settings.footage.org_ufc_penalty
+_ORG_OFF_ACTION_PENALTY = settings.footage.org_off_action_penalty
 
 
 # Псевдонимы бойцов: планировщик называет бойца по новости («Shara Bullet»), а в базе он

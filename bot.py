@@ -4,9 +4,7 @@ Sends a brief admin notification when a new post is created.
 All management is done via the web dashboard.
 """
 import logging
-import os
 import re
-import tempfile
 from typing import Optional
 
 from telegram import Bot
@@ -14,25 +12,23 @@ from telegram.error import TelegramError
 from telegram.ext import ContextTypes
 
 import database as db
-from config import TELEGRAM_ADMIN_CHAT_ID
+from config import TELEGRAM_ADMIN_CHAT_ID, WEBAPP_LOCAL_URL
+from settings import settings
 
 logger = logging.getLogger(__name__)
 
-DASHBOARD_LOCAL = "http://localhost:5003"
+DASHBOARD_LOCAL = WEBAPP_LOCAL_URL
 
-_CLOUDFLARED_LOG = os.getenv("CLOUDFLARED_LOG") or os.path.join(
-    tempfile.gettempdir(), "cloudflared_playitnews.log"
-)
 _CLOUDFLARED_RE = re.compile(rb"https://[a-z0-9-]+\.trycloudflare\.com")
 
 
 def _get_cloudflare_url() -> Optional[str]:
     """Read the current cloudflared tunnel URL from the log file."""
-    public_url = os.getenv("DASHBOARD_PUBLIC_URL", "").strip().rstrip("/")
-    if public_url:
-        return public_url
+    dash = settings.dashboard
+    if dash.public_url:
+        return dash.public_url
     try:
-        with open(_CLOUDFLARED_LOG, "rb") as fp:
+        with open(dash.cloudflared_log, "rb") as fp:
             data = fp.read()
     except OSError:
         return None

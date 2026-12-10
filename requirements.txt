@@ -19,3 +19,7 @@ google-auth-oauthlib>=1.2.0
 Pillow>=10.0.0
 opencv-python-headless>=4.9.0
 numpy>=1.26.0            # used with cv2 in video_generator.py (smart frame matching)
+
+# dev / tests
+pytest
+pytest-asyncio

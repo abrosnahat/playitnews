@@ -34,200 +34,50 @@ import asyncio
 import logging
 import os
 import shutil
-import ssl
 import subprocess
 import tempfile
-
-import aiohttp
-import certifi
-import yarl
 
 import github_uploader
 from config import (
     INSTAGRAM_ACCESS_TOKEN,
     INSTAGRAM_USER_ID,
 )
+from meta_graph import (
+    GraphClient,
+    GraphEndpoint,
+    cleanup_uploads,
+    jsdelivr_to_raw,
+    make_session,
+    public_url_for,
+    wait_for_url_ready,
+)
+from settings import settings
 
 logger = logging.getLogger(__name__)
 
 GRAPH_API_BASE = "https://graph.instagram.com/v21.0"
 
-# Некоторые сети/VPN сбрасывают TLS-handshake по SNI "graph.instagram.com",
-# хотя другие поддомены Instagram (i.instagram.com) открываются. Для запросов
-# к graph.instagram.com подставляем другой SNI (сертификат *.instagram.com
-# общий, Host-заголовок остаётся прежним). Пустое значение в .env отключает.
+# ????????? ????/VPN ?????????? TLS-handshake ?? SNI "graph.instagram.com",
+# ???? ?????? ????????? Instagram (i.instagram.com) ???????????. ??? ????????
+# ? graph.instagram.com ??????????? ?????? SNI (?????????? *.instagram.com
+# ?????, Host-????????? ???????? ???????). ?????? INSTAGRAM_API_SNI ?????????.
 _IG_API_HOST = "graph.instagram.com"
-_IG_API_SNI = os.getenv("INSTAGRAM_API_SNI", "i.instagram.com").strip()
-_CONTAINER_POLL_INTERVAL = 5    # seconds between status checks
-_CONTAINER_POLL_TIMEOUT  = 300  # give up after 5 minutes
-
-# Meta refuses to ingest application/octet-stream payloads larger than
-# ~10 MB. raw.githubusercontent.com always serves with this Content-Type,
-# so we fall back to jsDelivr (which sets video/mp4) for bigger files.
-# Kept at 10 MB (Meta's real ceiling) so typical ~9 MB Reels go through the
-# fast raw.github origin instead of jsDelivr, whose CDN propagation lag was
-# making fresh containers hang for the full 300 s poll timeout.
-_RAW_GITHUB_OCTET_LIMIT = 10 * 1024 * 1024  # 10 MB (Meta octet-stream ceiling)
 
 
-def _jsdelivr_to_raw(url: str) -> str:
-    """
-    Rewrite a jsDelivr URL produced by github_uploader to the matching
-    raw.githubusercontent.com URL. raw.github is GitHub's origin, so
-    freshly committed files are available immediately — no CDN
-    propagation lag, no third-party outages.
-
-    jsDelivr URL shape: https://cdn.jsdelivr.net/gh/{owner}/{repo}@{branch}/{path}
-    raw URL shape:      https://raw.githubusercontent.com/{owner}/{repo}/{branch}/{path}
-
-    Note: {repo} here is the *repo name*, not "owner/name" — owner and
-    repo are separated by '/' in the jsDelivr path. So we partition the
-    rest on '@' to find the branch boundary first, then split the prefix
-    once on the LAST '/' to get owner/repo.
-    """
-    prefix = "https://cdn.jsdelivr.net/gh/"
-    if not url.startswith(prefix):
-        return url
-    rest = url[len(prefix):]
-    if "@" not in rest or "/" not in rest:
-        return url
-    owner_repo, _, after = rest.partition("@")  # "{owner}/{repo}", "{branch}/{path}"
-    if "/" not in owner_repo or "/" not in after:
-        return url
-    branch, _, path = after.partition("/")
-    return f"https://raw.githubusercontent.com/{owner_repo}/{branch}/{path}"
-
-
-class _IGClientSession(aiohttp.ClientSession):
-    """ClientSession, подменяющая SNI для graph.instagram.com (см. _IG_API_SNI)."""
-
-    async def _request(self, method, str_or_url, **kwargs):
-        if _IG_API_SNI and yarl.URL(str(str_or_url)).host == _IG_API_HOST:
-            kwargs.setdefault("server_hostname", _IG_API_SNI)
-        return await super()._request(method, str_or_url, **kwargs)
-
-
-def _make_session() -> aiohttp.ClientSession:
-    """aiohttp session with certifi SSL context (required on macOS)."""
-    ctx = ssl.create_default_context(cafile=certifi.where())
-    connector = aiohttp.TCPConnector(ssl=ctx)
-    return _IGClientSession(connector=connector)
-
-
-async def _wait_for_url_ready(
-    session: aiohttp.ClientSession,
-    url: str,
-    *,
-    timeout: int = 90,
-    interval: int = 5,
-) -> None:
-    """
-    Poll *url* until it returns HTTP 200 with a non-empty body.
-
-    Freshly committed files served via jsDelivr's CDN are not immediately
-    available on every edge node. If we create the Instagram container while
-    the URL still 404s, Meta's fetcher silently fails and the container hangs
-    until our 300 s poll times out. Verifying the URL is reachable first
-    turns that 5-minute dead end into a quick, recoverable wait.
-    """
-    elapsed = 0
-    last_status: int | str = "n/a"
-    while elapsed < timeout:
-        try:
-            # Range request: only fetch the first byte so we don't download
-            # the whole video just to confirm availability.
-            async with session.get(url, headers={"Range": "bytes=0-0"}) as resp:
-                last_status = resp.status
-                if resp.status in (200, 206):
-                    await resp.read()
-                    logger.info("Media URL ready (HTTP %s): %s", resp.status, url)
-                    return
-        except Exception as exc:  # noqa: BLE001 — transient network/DNS hiccup
-            last_status = repr(exc)
-        await asyncio.sleep(interval)
-        elapsed += interval
-    logger.warning(
-        "Media URL not confirmed ready after %ds (last=%s): %s — "
-        "creating container anyway", timeout, last_status, url,
+def _endpoint() -> GraphEndpoint:
+    return GraphEndpoint(
+        name="Instagram",
+        base=GRAPH_API_BASE,
+        create_path="media",
+        publish_path="media_publish",
+        status_fields="status_code,status,error_message",
+        error_statuses=frozenset({"ERROR"}),
+        poll_interval=5,
+        poll_timeout=300,
+        post_as_json=True,
+        sni_host=_IG_API_HOST,
+        sni_override=settings.publishing.instagram_api_sni,
     )
-
-
-async def _ig_create_container(
-    session: aiohttp.ClientSession,
-    video_url: str,
-    caption: str,
-    user_id: str,
-    access_token: str,
-    cover_url: str | None = None,
-) -> str:
-    """Step 1: Create a REELS media container. Returns container ID."""
-    url = f"{GRAPH_API_BASE}/{user_id}/media"
-    payload: dict = {
-        "media_type": "REELS",
-        "video_url": video_url,
-        "caption": caption,
-        "access_token": access_token,
-    }
-    if cover_url:
-        payload["cover_url"] = cover_url
-    async with session.post(url, json=payload) as resp:
-        data = await resp.json()
-        if "error" in data:
-            raise RuntimeError(f"Instagram create container error: {data['error']}")
-        return data["id"]
-
-
-async def _ig_wait_for_container(
-    session: aiohttp.ClientSession,
-    container_id: str,
-    access_token: str,
-) -> None:
-    """Step 3: Poll until Instagram has finished processing the video."""
-    url = f"{GRAPH_API_BASE}/{container_id}"
-    params = {
-        "fields": "status_code,status,error_message",
-        "access_token": access_token,
-    }
-    elapsed = 0
-    while elapsed < _CONTAINER_POLL_TIMEOUT:
-        async with session.get(url, params=params) as resp:
-            data = await resp.json()
-            if "error" in data:
-                raise RuntimeError(f"Instagram container status error: {data['error']}")
-            status = data.get("status_code") or data.get("status", "")
-            logger.debug("Instagram container %s status: %s", container_id, status)
-            if status == "FINISHED":
-                return
-            if status == "ERROR":
-                err_msg = data.get("error_message", "no details")
-                raise RuntimeError(
-                    f"Instagram container {container_id} ERROR: {err_msg} | raw={data}"
-                )
-        await asyncio.sleep(_CONTAINER_POLL_INTERVAL)
-        elapsed += _CONTAINER_POLL_INTERVAL
-
-    raise TimeoutError(
-        f"Instagram container {container_id} did not finish within {_CONTAINER_POLL_TIMEOUT}s"
-    )
-
-
-async def _ig_publish_container(
-    session: aiohttp.ClientSession,
-    container_id: str,
-    user_id: str,
-    access_token: str,
-) -> str:
-    """Step 4: Publish the container. Returns the new media ID."""
-    url = f"{GRAPH_API_BASE}/{user_id}/media_publish"
-    payload = {
-        "creation_id": container_id,
-        "access_token": access_token,
-    }
-    async with session.post(url, json=payload) as resp:
-        data = await resp.json()
-        if "error" in data:
-            raise RuntimeError(f"Instagram publish error: {data['error']}")
-        return data["id"]
 
 
 # ---------------------------------------------------------------------------
@@ -369,14 +219,10 @@ async def publish_reel(
         github_uploader.upload, upload_video_path
     )
     video_size = os.path.getsize(upload_video_path)
-    if video_size <= _RAW_GITHUB_OCTET_LIMIT:
-        video_url = _jsdelivr_to_raw(jsd_video_url)
-        logger.info("Public video URL (raw, %.2f MB): %s",
-                    video_size / (1024 * 1024), video_url)
-    else:
-        video_url = jsd_video_url
-        logger.info("Public video URL (jsDelivr, %.2f MB > raw limit): %s",
-                    video_size / (1024 * 1024), video_url)
+    video_url = public_url_for(jsd_video_url, video_size)
+    logger.info("Public video URL (%s, %.2f MB): %s",
+                "raw" if video_url != jsd_video_url else "jsDelivr > raw limit",
+                video_size / (1024 * 1024), video_url)
 
     # Cover image: tiny, always serve via raw.github (origin = no lag).
     cover_url: str | None = None
@@ -386,36 +232,31 @@ async def publish_reel(
             jsd_url, cover_repo_path = await asyncio.to_thread(
                 github_uploader.upload, cover_image_path
             )
-            cover_url = _jsdelivr_to_raw(jsd_url)
+            cover_url = jsdelivr_to_raw(jsd_url)
             logger.info("Public cover URL: %s", cover_url)
         except Exception as exc:
             logger.warning("Cover upload failed (continuing without cover): %s", exc)
 
+    payload: dict = {"media_type": "REELS", "video_url": video_url, "caption": caption}
+    if cover_url:
+        payload["cover_url"] = cover_url
+
+    endpoint = _endpoint()
     last_exc: Exception = RuntimeError("No attempts made")
     media_id: str | None = None
-    uploaded_video_paths: list[str] = [video_repo_path]
-    uploaded_cover_paths: list[str] = [cover_repo_path] if cover_repo_path else []
     try:
         for attempt in range(1, 4):
-            async with _make_session() as session:
+            async with make_session(endpoint) as session:
+                client = GraphClient(endpoint, uid, tok, session)
                 try:
                     # Verify the public URL is actually fetchable before asking
                     # Meta to ingest it. A fresh jsDelivr URL that hasn't
                     # propagated would otherwise make the container hang for the
                     # full 300 s poll timeout.
-                    await _wait_for_url_ready(session, video_url)
+                    await wait_for_url_ready(session, video_url)
 
                     logger.info("Creating Instagram container (attempt %d/3)…", attempt)
-                    container_id = await _ig_create_container(
-                        session, video_url, caption, uid, tok, cover_url
-                    )
-                    logger.info("Container ID: %s — waiting for processing…",
-                                container_id)
-
-                    await _ig_wait_for_container(session, container_id, tok)
-
-                    logger.info("Publishing container %s...", container_id)
-                    media_id = await _ig_publish_container(session, container_id, uid, tok)
+                    media_id = await client.publish(payload)
                     logger.info("Published Instagram Reel, media_id=%s", media_id)
                     return media_id
 
@@ -442,11 +283,8 @@ async def publish_reel(
 
         raise last_exc
     finally:
-        if media_id is not None and os.getenv("GITHUB_MEDIA_DELETE_AFTER_PUBLISH", "1") == "1":
-            for p in uploaded_video_paths:
-                await asyncio.to_thread(github_uploader.delete, p)
-            for p in uploaded_cover_paths:
-                await asyncio.to_thread(github_uploader.delete, p)
+        if media_id is not None:
+            await cleanup_uploads([video_repo_path, cover_repo_path or ""])
         if optimized_tmp:
             try:
                 os.remove(optimized_tmp)
