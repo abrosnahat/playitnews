@@ -808,12 +808,12 @@ def _embed_text_for(record: dict) -> str:
 
 
 async def index_videos(limit: int | None = None) -> int:
-    """Проиндексировать все файлы из _raw/: теги → embedding → категория → index.json.
+    """Проиндексировать все файлы из _raw/: теги → embedding → категория → footage.db.
 
-    Инкрементально: индекс сохраняется после каждого видео (прерывание безопасно).
+    Инкрементально: каждая запись пишется в базу сразу (прерывание безопасно).
     Защищён межпроцессным локом (_CrossProcessLock) — когда бот в фоне делает
     свою автоподкачку, ручной CLI-запуск просто ждёт очереди вместо того
-    чтобы оба одновременно перезаписывали index.json и теряли записи друг друга.
+    чтобы оба одновременно обрабатывали одни и те же файлы из _raw/.
     Возвращает число добавленных записей.
     """
     setup_dirs()
@@ -1473,10 +1473,9 @@ def mark_reviewed(video_id: str, reviewed: bool = True) -> bool:
 async def _retag_record(record: dict, roster: _Roster | None = None) -> bool:
     """Re-run Gemini Vision tagging on *record*'s CURRENT file and overwrite
     its fighter/action/event/description/embedding in place, then move the
-    file to the (possibly new) category folder. Does NOT touch index.json —
-    callers own the load/save so this can be used both for a single clip
-    (``retag_video``) and a bulk pass (``reindex_all``) with one save per
-    clip or one save at the end, as appropriate."""
+    file to the (possibly new) category folder. Does NOT write the record to
+    the store — callers own the upsert so this can be used both for a single
+    clip (``retag_video``) and a bulk pass (``reindex_all``)."""
     path = clip_abspath(record)
     if not os.path.exists(path):
         logger.warning("_retag_record: file missing on disk: %s", path)
@@ -1550,8 +1549,8 @@ async def reindex_all(
     suspect widespread mis-tags and want a bulk pass instead of fixing clips
     one at a time. Rate-limited via the same ``_pace()`` as normal indexing
     (~1 clip every few seconds — a full pass over ~1000+ clips can take HOURS,
-    run it in the background). Safe to interrupt: index.json is saved after
-    EVERY clip, and re-running just continues (nothing is skipped based on
+    run it in the background). Safe to interrupt: every clip is written to
+    the store as soon as it is retagged, and re-running just continues (nothing is skipped based on
     prior state, so re-running twice just re-tags everything again).
 
     ``only_fighter``: optional case-insensitive substring filter — only
@@ -1813,7 +1812,7 @@ def main() -> None:
     p_audit.add_argument("--fix-events", action="store_true",
                          help="set event from the title where it names exactly one UFC number (re-embeds those clips)")
     p_audit.add_argument("--mark", action="store_true",
-                         help="write reasons to needs_review in index.json / sidecars")
+                         help="write reasons to needs_review in the index / sidecars")
     p_audit.add_argument("--show", type=int, default=100, help="max flagged clips to print (default 100)")
 
     args = ap.parse_args()
