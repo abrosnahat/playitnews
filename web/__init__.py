@@ -28,7 +28,7 @@ STATIC_DIR = os.path.join(config.BASE_DIR, "static")
 
 # Worker modules whose INFO logs are mirrored into the task SSE stream.
 _DETAIL_LOGGERS = (
-    "video_generator",
+    "video",
     "instagram_publisher",
     "youtube_publisher", "github_uploader", "thumbnail_generator",
     "vk_publisher", "threads_publisher",

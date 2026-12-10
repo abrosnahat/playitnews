@@ -403,7 +403,7 @@ def download_shorts(
     Возвращает число новых файлов, появившихся в _raw/.
     """
     setup_dirs()
-    import video_generator as vg  # cookie / extractor args — единая настройка с пайплайном
+    from video.clips import youtube as vg  # cookie / extractor args — единая настройка с пайплайном
 
     before = {f for f in os.listdir(RAW_DIR) if f.endswith(_VIDEO_EXTS)}
     args = [
@@ -709,9 +709,10 @@ def _extract_montage(video_path: str, out_path: str) -> int:
     """Кадры на 20/50/80% длительности → один JPEG (горизонтальная склейка).
     Один вызов Vision вместо трёх. Возвращает число панелей (0 = неудача);
     для очень коротких/проблемных клипов откатывается на один средний кадр."""
-    import video_generator as vg
+    from video.common import _get_audio_duration
+    from video.clips.vision import _extract_mid_frame
 
-    duration = vg._get_audio_duration(video_path)
+    duration = _get_audio_duration(video_path)
     if duration >= 1.5:
         frames: list[str] = []
         try:
@@ -741,7 +742,7 @@ def _extract_montage(video_path: str, out_path: str) -> int:
                     os.remove(fp)
                 except OSError:
                     pass
-    return 1 if vg._extract_mid_frame(video_path, out_path) else 0
+    return 1 if _extract_mid_frame(video_path, out_path) else 0
 
 
 _TAG_PROMPT = """This image is {panels} from one UFC/MMA YouTube Short{order}.
@@ -775,7 +776,7 @@ async def _tag_video(
 ) -> dict:
     """Gemini Vision по кадрам (монтаж 20/50/80%) + заголовку/описанию → dict тегов.
     Событие берётся из текста, имена канонизируются по ростеру индекса."""
-    import video_generator as vg  # lazy: тяжёлый импорт нужен только при индексации
+    from video.clips import vision as vg  # lazy: тяжёлый импорт нужен только при индексации
 
     roster = roster if roster is not None else _Roster()
     frame_path = video_path + ".frame.jpg"
@@ -1730,7 +1731,7 @@ def tag_orgs(channels: list[str] | None = None) -> dict[str, int]:
     (yt-dlp --flat-playlist, без скачивания и без Gemini). Возвращает {org: число}.
     Клип, найденный на нескольких каналах, получает метку первого канала в списке
     (репосты UFC на RAF-канале маловероятны — приоритет у более «узких» каналов)."""
-    import video_generator as vg
+    from video.clips import youtube as vg
     chans = list(channels or CHANNELS)
     # Узкие каналы (RAF/PFL) раньше общих UFC — чтобы репост не затёр метку
     chans.sort(key=lambda c: org_from_channel(c) in ("ufc", ""))

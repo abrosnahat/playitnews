@@ -5,7 +5,7 @@ import logging
 
 from flask import Blueprint, jsonify, request
 
-import video_generator
+import video
 from services.common import run_async
 from web._util import error
 
@@ -17,9 +17,9 @@ logger = logging.getLogger(__name__)
 def api_tts_voices():
     """List available Gemini TTS voice names + the configured EN/RU defaults."""
     return jsonify({
-        "voices": video_generator.GEMINI_VOICE_NAMES,
-        "default_en": video_generator.GEMINI_TTS_VOICE_EN,
-        "default_ru": video_generator.GEMINI_TTS_VOICE_RU,
+        "voices": video.GEMINI_VOICE_NAMES,
+        "default_en": video.GEMINI_TTS_VOICE_EN,
+        "default_ru": video.GEMINI_TTS_VOICE_RU,
     })
 
 
@@ -37,7 +37,7 @@ def api_tts_generate():
     voice = (body.get("voice") or "").strip() or None
     try:
         audio_path = run_async(
-            video_generator.synthesize_gemini_tts_standalone(text, voice=voice, lang=lang)
+            video.synthesize_gemini_tts_standalone(text, voice=voice, lang=lang)
         )
     except Exception as exc:
         logger.exception("Standalone TTS generation failed")

@@ -17,7 +17,7 @@ from typing import Optional
 import ai_adapter
 import config
 import database as db
-import video_generator
+import video
 from config import DEFAULT_PROJECT, VIDEOS_DIR
 from services.common import run_async
 from services.tasks import TaskHandle
@@ -54,7 +54,7 @@ async def fetch_manual_youtube_video(post_id: int, youtube_url: str) -> str | No
     """
     workdir = tempfile.mkdtemp(dir=VIDEOS_DIR, prefix=f"manual_{post_id}_")
     try:
-        src = await video_generator._download_full_yt_video(youtube_url, workdir, is_url=True)
+        src = await video.download_full_yt_video(youtube_url, workdir, is_url=True)
         if not src or not os.path.exists(src):
             return None
         ext = os.path.splitext(src)[1] or ".mp4"
@@ -202,7 +202,7 @@ async def generate_video(handle: TaskHandle, lang: str, *, include_images: bool 
                 progress(f"Step 3/4: Searching YouTube for '{search_query}'…")
             check_cancel()
             yt_skip = db.increment_yt_skip(post_id, YT_SKIP_STEP) - YT_SKIP_STEP
-            article_videos, yt_clips, clips_workdir = await video_generator.fetch_footage_clips(
+            article_videos, yt_clips, clips_workdir = await video.fetch_footage_clips(
                 post=post, search_query=search_query, yt_skip=yt_skip, user_query=user_query,
                 search_queries=entity_queries,
             )
@@ -215,7 +215,7 @@ async def generate_video(handle: TaskHandle, lang: str, *, include_images: bool 
         # Opening hook card text (same prompt as the thumbnail hook). Best-effort:
         # any failure just means the video renders without the card.
         async def _hook_for(lang_: str, title_: str) -> Optional[str]:
-            if video_generator.HOOK_CARD_SEC <= 0 or not title_:
+            if video.HOOK_CARD_SEC <= 0 or not title_:
                 return None
             try:
                 hook = await ai_adapter.generate_thumbnail_hook(
@@ -246,7 +246,7 @@ async def generate_video(handle: TaskHandle, lang: str, *, include_images: bool 
                 if not flag:
                     continue
                 progress(f"Rendering {flag_emoji} {lg.upper()} video…")
-                path = await video_generator.create_short_video(
+                path = await video.create_short_video(
                     post=post,
                     script=script,
                     search_query=search_query,

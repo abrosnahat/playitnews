@@ -21,3 +21,7 @@ ufc_youtube_token.json
 projects.json
 gemini_key_state.json
 tunnel/
+
+# SQLite WAL side files
+data.db-wal
+data.db-shm
