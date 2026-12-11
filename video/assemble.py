@@ -9,15 +9,16 @@ import random
 import shutil
 import subprocess
 
-from config import YT_CLIP_SKIP
+from config import BASE_DIR, YT_CLIP_SKIP
 from video.common import MAX_SEGMENT_SEC, VID_FPS, VID_H, VID_W, _get_audio_duration, _run, _run_async, _video_encoder_args
 from video.subtitles import _burn_subtitles_pillow
 
 logger = logging.getLogger(__name__)
 
 
-# Directory with royalty-free background music tracks (mp3/wav/flac/ogg/m4a)
-MUSIC_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "music")
+# Directory with royalty-free background music tracks (mp3/wav/flac/ogg/m4a).
+# Lives at the repo root (<BASE_DIR>/music), not inside the video/ package.
+MUSIC_DIR = os.path.join(BASE_DIR, "music")
 
 
 # ---------------------------------------------------------------------------
