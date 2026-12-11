@@ -20,6 +20,7 @@ youtube_token_ru.json
 ufc_youtube_token.json
 projects.json
 gemini_key_state.json
+gemini_key_state.json.lock
 tunnel/
 
 # SQLite WAL side files

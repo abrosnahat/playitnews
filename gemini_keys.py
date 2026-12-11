@@ -18,6 +18,7 @@ Usage:
             rotate_key(reason=str(exc))
             # retry with the new key
 """
+import contextlib
 import json
 import logging
 import os
@@ -28,7 +29,38 @@ from config import BASE_DIR
 logger = logging.getLogger(__name__)
 
 _STATE_PATH = os.path.join(BASE_DIR, "gemini_key_state.json")
+_LOCK_PATH = _STATE_PATH + ".lock"
 _LOCK = threading.Lock()
+
+
+@contextlib.contextmanager
+def _file_lock():
+    """Cross-process exclusive lock (main.py and webapp.py share the state file).
+    Degrades to no-op if the lock file can't be used."""
+    fh = None
+    try:
+        fh = open(_LOCK_PATH, "a+b")
+        if os.name == "nt":
+            import msvcrt
+            fh.seek(0)
+            msvcrt.locking(fh.fileno(), msvcrt.LK_LOCK, 1)
+        else:
+            import fcntl
+            fcntl.flock(fh.fileno(), fcntl.LOCK_EX)
+    except OSError as exc:
+        logger.debug("Gemini key file lock unavailable: %s", exc)
+    try:
+        yield
+    finally:
+        if fh is not None:
+            try:
+                if os.name == "nt":
+                    import msvcrt
+                    fh.seek(0)
+                    msvcrt.locking(fh.fileno(), msvcrt.LK_UNLCK, 1)
+            except OSError:
+                pass
+            fh.close()
 
 
 def _load_keys() -> list[str]:
@@ -85,15 +117,21 @@ def get_current_key() -> str:
         return _KEYS[_read_index()]
 
 
-def rotate_key(reason: str = "") -> str:
+def rotate_key(reason: str = "", failed_key: str = "") -> str:
     """Advance to the next Gemini API key (wraps around), persist it, and
     return the newly-active key. No-op (returns the same key) if only one
     (or zero) keys are configured.
+
+    ``failed_key`` is the key that just hit the quota. If another thread or
+    process has already rotated away from it, the active key is returned
+    as-is so a single exhausted key doesn't cause two rotations (a skipped key).
     """
     if len(_KEYS) <= 1:
         return _KEYS[0] if _KEYS else ""
-    with _LOCK:
+    with _LOCK, _file_lock():
         idx = _read_index()
+        if failed_key and _KEYS[idx] != failed_key:
+            return _KEYS[idx]
         new_idx = (idx + 1) % len(_KEYS)
         _write_index(new_idx)
         logger.warning(

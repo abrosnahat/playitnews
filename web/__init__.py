@@ -16,11 +16,12 @@ from __future__ import annotations
 import logging
 import os
 
-from flask import Flask
+from flask import Flask, jsonify
 
 import config
 import database as db
 from services import tasks
+from settings import settings
 
 logger = logging.getLogger(__name__)
 
@@ -39,6 +40,13 @@ _DETAIL_LOGGERS = (
 
 def create_app() -> Flask:
     app = Flask(__name__, static_folder=STATIC_DIR, static_url_path="")
+    app.config["MAX_CONTENT_LENGTH"] = settings.dashboard.max_upload_mb * 1024 * 1024
+
+    @app.errorhandler(413)
+    def _too_large(_exc):
+        return jsonify({
+            "error": f"Upload too large (limit {settings.dashboard.max_upload_mb} MB)",
+        }), 413
 
     # Schema + one-time data migrations live in database.init_db() so every entry
     # point (main.py, webapp.py, redownload_active.py) sees the same schema.

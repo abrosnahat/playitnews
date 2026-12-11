@@ -353,6 +353,19 @@ def _row_to_post(row) -> dict:
     return d
 
 
+def list_retention_posts(older_than_days: int) -> list[dict]:
+    """All posts with a ``stale`` flag: cancelled / never-sent posts older than
+    ``older_than_days``. Used by the file-retention sweep."""
+    with get_conn() as conn:
+        rows = conn.execute(
+            "SELECT *, (status IN ('cancelled', 'pending', 'approved') "
+            "AND COALESCE(created_at, scheduled_at) < datetime('now', ?)) AS stale "
+            "FROM scheduled_posts",
+            (f"-{int(older_than_days)} days",),
+        ).fetchall()
+    return [_row_to_post(r) for r in rows]
+
+
 # --- published platforms ---
 
 def get_published_platforms(post_id: int) -> list[str]:

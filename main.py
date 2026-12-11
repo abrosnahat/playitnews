@@ -50,7 +50,9 @@ from config import (
 )
 from scraper import download_images, download_videos
 from services import publish as publish_service
+from services import posts as posts_service
 from services import telegram as tg_service
+from settings import settings
 from sources import get_source
 
 logging.basicConfig(
@@ -277,6 +279,14 @@ async def job_update_footage(context) -> None:
         await _alert_footage(context, f"❌ Footage DB: обновление упало\n\n{type(exc).__name__}: {exc}")
 
 
+async def job_cleanup_files(context) -> None:
+    """Ежедневная чистка файлов отменённых/застрявших постов и сирот."""
+    try:
+        await asyncio.to_thread(posts_service.cleanup_stale_files, settings.dashboard.files_retention_days)
+    except Exception:
+        logger.exception("Ошибка чистки старых файлов")
+
+
 # ---------------------------------------------------------------------------
 # Application bootstrap
 # ---------------------------------------------------------------------------
@@ -368,6 +378,10 @@ def main() -> None:
             "Footage DB: первый запуск через 1 мин, далее автоподкачка каждые %d ч",
             FOOTAGE_UPDATE_HOURS,
         )
+
+    if settings.dashboard.files_retention_days > 0:
+        job_queue.run_repeating(job_cleanup_files, interval=24 * 3600, first=300, name="files-cleanup")
+        logger.info("Чистка файлов старше %d дн. — раз в сутки", settings.dashboard.files_retention_days)
 
     logger.info(
         "Бот запущен. Проектов: %d. Публикация по Approve.",

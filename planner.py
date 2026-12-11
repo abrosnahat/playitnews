@@ -24,6 +24,7 @@ word-level cues TTS). На любой ошибке LLM → эвристичес�
 """
 from __future__ import annotations
 
+import difflib
 import json
 import logging
 import re
@@ -35,6 +36,9 @@ logger = logging.getLogger(__name__)
 
 # Примерная скорость речи (слов/сек) для оценки длительности сцены
 _WPS = {"ru": 1.6, "en": 2.2}
+
+# Доля слов сценария, которую план сцен обязан воспроизвести по порядку
+_MIN_SCRIPT_COVERAGE = 0.9
 
 _SYSTEM = (
     "You are a scene planner for short vertical UFC/MMA news videos. "
@@ -121,6 +125,10 @@ def _parse_scene_json(raw_text: str) -> dict:
         return json.loads(_repair_json_escapes(blob))
 
 
+def _tokens(text: str) -> list[str]:
+    return re.findall(r"\w+", (text or "").lower())
+
+
 def _validate_scenes(raw: dict, script: str, lang: str) -> dict | None:
     """Нормализует ответ LLM; None → использовать fallback."""
     scenes_in = raw.get("scenes") if isinstance(raw, dict) else None
@@ -149,13 +157,18 @@ def _validate_scenes(raw: dict, script: str, lang: str) -> dict | None:
         })
     if len(scenes) < 2:
         return None
-    # Санити-чек покрытия: суммарное число слов сцен ≈ числу слов сценария
-    scene_words = sum(len(s["text"].split()) for s in scenes)
-    script_words = max(1, len(script.split()))
-    if scene_words < script_words * 0.6:
+    # Санити-чек: сцены должны покрывать сценарий целиком, по порядку и дословно
+    # (LCS по словам: пропуск, перестановка или перефразирование снижают долю).
+    script_tokens = _tokens(script)
+    scene_tokens = [t for s in scenes for t in _tokens(s["text"])]
+    if not script_tokens or not scene_tokens:
+        return None
+    matcher = difflib.SequenceMatcher(None, script_tokens, scene_tokens, autojunk=False)
+    matched = sum(b.size for b in matcher.get_matching_blocks())
+    if matched < len(script_tokens) * _MIN_SCRIPT_COVERAGE or matched < len(scene_tokens) * _MIN_SCRIPT_COVERAGE:
         logger.warning(
-            "Scene plan covers only %d/%d words of the script — using fallback",
-            scene_words, script_words,
+            "Scene plan matches only %d/%d script words (scene words: %d) — using fallback",
+            matched, len(script_tokens), len(scene_tokens),
         )
         return None
     _carry_forward_subjects(scenes)

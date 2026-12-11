@@ -24,8 +24,8 @@ logger = logging.getLogger(__name__)
 def api_posts():
     status = request.args.get("status", "active")
     project = request.args.get("project", "all")
-    page = max(1, int(request.args.get("page", 1)))
-    per_page = min(100, max(1, int(request.args.get("per_page", 20))))
+    page = max(1, request.args.get("page", 1, type=int))
+    per_page = min(100, max(1, request.args.get("per_page", 20, type=int)))
     result, total = posts_svc.list_feed(status, project, page, per_page)
     return jsonify({
         "posts": result,

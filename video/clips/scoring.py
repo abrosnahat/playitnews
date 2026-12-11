@@ -9,6 +9,7 @@ import random
 import re
 import shutil
 import subprocess
+import threading
 
 from settings import settings
 from video.common import MAX_SEGMENT_SEC, _get_audio_duration, _run
@@ -65,6 +66,7 @@ _TEXT_MARGIN     = settings.smart_clips.text_margin
 _EAST_LAYERS = ["feature_fusion/Conv_7/Sigmoid", "feature_fusion/concat_3"]
 # Lazily-loaded singleton: None = not tried, False = unavailable, else cv2 net.
 _east_net = None
+_east_lock = threading.Lock()   # cv2.dnn nets are not thread-safe (setInput/forward)
 
 
 def _scene_scores(
@@ -223,8 +225,9 @@ def _frame_text_ratio(img_path: str) -> float:
             img, 1.0, (inp, inp),
             (123.68, 116.78, 103.94), swapRB=True, crop=False,
         )
-        net.setInput(blob)
-        scores, geometry = net.forward(_EAST_LAYERS)
+        with _east_lock:
+            net.setInput(blob)
+            scores, geometry = net.forward(_EAST_LAYERS)
     except Exception:
         return 0.0
 
@@ -461,7 +464,7 @@ def _cut_clips_from_video(
             )
 
     for i in range(n_clips):
-        clip_dur = random.uniform(5.0, 7.0)
+        clip_dur = random.uniform(3.0, MAX_SEGMENT_SEC)
         if i < len(starts):
             start = min(starts[i], max_start)
         else:

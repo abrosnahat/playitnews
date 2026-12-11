@@ -257,6 +257,8 @@ class FactsSettings:
 class DashboardSettings:
     cloudflared_log: str
     public_url: str
+    max_upload_mb: int
+    files_retention_days: int
 
     @classmethod
     def load(cls) -> "DashboardSettings":
@@ -264,6 +266,9 @@ class DashboardSettings:
             cloudflared_log=_str("CLOUDFLARED_LOG")
             or os.path.join(tempfile.gettempdir(), "cloudflared_playitnews.log"),
             public_url=_str("DASHBOARD_PUBLIC_URL").rstrip("/"),
+            max_upload_mb=max(1, _int("DASHBOARD_MAX_UPLOAD_MB", 500)),
+            # 0 = disable the stale-file sweep
+            files_retention_days=max(0, _int("FILES_RETENTION_DAYS", 14)),
         )
 
 

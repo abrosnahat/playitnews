@@ -106,7 +106,7 @@ async def _gemini_chat(payload: dict, timeout: int) -> dict:
                     "Gemini API quota exceeded on key #%d/%d — rotating to next key",
                     key_attempt, max_key_attempts,
                 )
-                gemini_keys.rotate_key(reason="429 RESOURCE_EXHAUSTED")
+                gemini_keys.rotate_key(reason="429 RESOURCE_EXHAUSTED", failed_key=api_key)
                 continue
             raise RuntimeError(
                 f"All {max_key_attempts} Gemini API key(s) exhausted quota: {exc}"

@@ -4,9 +4,11 @@ from __future__ import annotations
 import glob
 import logging
 import os
+import shutil
+import time
 
 import database as db
-from config import VIDEOS_DIR, required_platforms as project_required_platforms
+from config import IMAGES_DIR, VIDEOS_DIR, required_platforms as project_required_platforms
 from services.common import PROJECT_ROOT, existing
 
 logger = logging.getLogger(__name__)
@@ -133,3 +135,88 @@ def delete_media(post_id: int, kind: str, full_path: str, original: str) -> tupl
     if removed or file_deleted:
         logger.info("Post #%d: removed %s %s (file_deleted=%s)", post_id, kind, original, file_deleted)
     return removed, file_deleted
+
+
+def _real(path: str | None) -> str | None:
+    return os.path.realpath(os.path.abspath(path)) if path else None
+
+
+def cleanup_stale_files(days: int) -> dict[str, int]:
+    """Retention sweep for files nobody will use any more.
+
+    * Cancelled / never-sent posts older than ``days``: their files are deleted
+      (``delete_post_files``).
+    * Orphans in ``images/`` and ``videos/`` (files or ``clips_*`` / ``gen_*``
+      working dirs) not referenced by any remaining post and untouched for
+      ``days``.
+    * Orphan ``.json`` sidecars in ``footage_db/_raw`` whose video is gone.
+
+    Posts that are sent but not yet published everywhere keep their files.
+    Returns counters for logging; no-op when ``days <= 0``.
+    """
+    stats = {"posts": 0, "orphans": 0, "sidecars": 0}
+    if days <= 0:
+        return stats
+    cutoff = time.time() - days * 86400
+
+    live_refs: set[str] = set()
+    for post in db.list_retention_posts(days):
+        if post.get("stale"):
+            delete_post_files(post["id"], post, reason=f"stale {post.get('status')} post (> {days} d)")
+            stats["posts"] += 1
+            continue
+        paths = [*post.get("image_paths", []), *post.get("video_paths", [])]
+        for gen in (post.get("generated_video_path"), post.get("generated_video_path_ru")):
+            if gen:
+                stem = os.path.splitext(gen)[0]
+                paths += [gen, f"{stem}_thumb_en.jpg", f"{stem}_thumb_ru.jpg"]
+        live_refs.update(r for r in map(_real, paths) if r)
+
+    def _is_stale(full: str) -> bool:
+        try:
+            return os.path.getmtime(full) < cutoff
+        except OSError:
+            return False
+
+    for folder in (IMAGES_DIR, VIDEOS_DIR):
+        if not os.path.isdir(folder):
+            continue
+        for name in os.listdir(folder):
+            full = _real(os.path.join(folder, name))
+            if not full or full in live_refs or not _is_stale(full):
+                continue
+            is_dir = os.path.isdir(full)
+            if is_dir and not name.startswith(("clips_", "gen_")):
+                continue
+            if not is_dir and not os.path.isfile(full):
+                continue
+            # A dir is orphaned only if no live file lives inside it.
+            if is_dir and any(r.startswith(full + os.sep) for r in live_refs):
+                continue
+            try:
+                shutil.rmtree(full) if is_dir else os.remove(full)
+                stats["orphans"] += 1
+            except OSError as exc:
+                logger.warning("Retention: could not delete %s: %s", full, exc)
+
+    raw_dir = os.path.join(PROJECT_ROOT, "footage_db", "_raw")
+    if os.path.isdir(raw_dir):
+        videos = {os.path.splitext(f)[0] for f in os.listdir(raw_dir) if not f.endswith(".json")}
+        for name in os.listdir(raw_dir):
+            if not name.endswith(".json"):
+                continue
+            stem = name[:-len(".info.json")] if name.endswith(".info.json") else name[:-len(".json")]
+            full = os.path.join(raw_dir, name)
+            if stem in videos or not _is_stale(full):
+                continue
+            try:
+                os.remove(full)
+                stats["sidecars"] += 1
+            except OSError as exc:
+                logger.warning("Retention: could not delete %s: %s", full, exc)
+
+    logger.info(
+        "Retention sweep (> %d d): %d stale posts, %d orphan files/dirs, %d orphan sidecars",
+        days, stats["posts"], stats["orphans"], stats["sidecars"],
+    )
+    return stats

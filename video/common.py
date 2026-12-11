@@ -220,7 +220,7 @@ def _video_encoder_args(crf: int = 23, preset: str = "fast") -> list[str]:
 # ---------------------------------------------------------------------------
 
 def _get_audio_duration(path: str) -> float:
-    """Return audio duration in seconds via ffprobe, default 40 s on error."""
+    """Return media duration in seconds via ffprobe; 0.0 (logged) on error."""
     try:
         result = subprocess.run(
             [
@@ -232,6 +232,9 @@ def _get_audio_duration(path: str) -> float:
             capture_output=True, text=True, timeout=15,
         )
         val = result.stdout.strip()
-        return float(val) if val else 40.0
-    except Exception:
-        return 40.0
+        if val:
+            return float(val)
+        logger.warning("ffprobe returned no duration for %s", path)
+    except Exception as exc:
+        logger.warning("ffprobe failed for %s: %s", path, exc)
+    return 0.0

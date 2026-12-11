@@ -68,3 +68,16 @@ def test_mark_done_records_required_platforms(client):
     plats = set(database.get_published_platforms(pid))
     assert plats  # every required platform is now recorded
     assert c.get("/api/posts?status=active").get_json()["total"] == 0
+
+
+def test_bad_pagination_params_do_not_500(client):
+    c, _ = client
+    assert c.get("/api/posts?page=abc&per_page=x").status_code == 200
+
+
+def test_upload_too_large_returns_413(client):
+    c, _ = client
+    c.application.config["MAX_CONTENT_LENGTH"] = 10
+    r = c.post("/api/posts/manual", data={"title": "t", "body": "x" * 100})
+    assert r.status_code == 413
+    assert "error" in r.get_json()

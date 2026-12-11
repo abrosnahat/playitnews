@@ -73,7 +73,8 @@ async def _gemini_vision_generate(prompt: str, image_bytes: bytes, mime_type: st
         quota_hit = False
         for attempt in range(1, max_retries + 1):
             try:
-                resp = client.models.generate_content(
+                resp = await asyncio.to_thread(
+                    client.models.generate_content,
                     model=GEMINI_VISION_MODEL,
                     contents=[
                         _gtypes.Part.from_bytes(data=image_bytes, mime_type=mime_type),
@@ -94,7 +95,7 @@ async def _gemini_vision_generate(prompt: str, image_bytes: bytes, mime_type: st
                 if attempt < max_retries:
                     await asyncio.sleep(1.5 * attempt)
         if quota_hit and key_attempt < max_key_attempts:
-            gemini_keys.rotate_key(reason="429 RESOURCE_EXHAUSTED (vision)")
+            gemini_keys.rotate_key(reason="429 RESOURCE_EXHAUSTED (vision)", failed_key=api_key)
             continue
         break
 

@@ -120,7 +120,7 @@ async def _gemini_tts_try_model(model: str, text: str, chosen_voice: str, style:
                 if attempt < max_retries:
                     await asyncio.sleep(2 ** attempt)
         if quota_hit and key_attempt < max_key_attempts:
-            gemini_keys.rotate_key(reason="429 RESOURCE_EXHAUSTED (TTS)")
+            gemini_keys.rotate_key(reason="429 RESOURCE_EXHAUSTED (TTS)", failed_key=api_key)
             continue
         break   # either quota exhausted on all keys, or a non-quota failure
 

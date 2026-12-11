@@ -178,6 +178,9 @@ async def _assemble_video(
     Final file written to output_path.
     """
     audio_dur = _get_audio_duration(audio_path)
+    if audio_dur <= 0:
+        logger.error("Cannot determine narration duration — aborting assembly")
+        return False
     logger.info("Audio duration: %.1f s", audio_dur)
 
     # Order: first clip → images (pan animation) → remaining clips.
@@ -197,6 +200,13 @@ async def _assemble_video(
     if not all_media:
         logger.error("No media available for video assembly")
         return False
+
+    if clip_durations and images and len(clip_durations) == len(clips):
+        # Footage-DB durations cover only the clips: give every image the
+        # average clip duration and lay them out in all_media order.
+        _clip_d = [max(0.5, float(d)) for d in clip_durations]
+        _img_d = [sum(_clip_d) / len(_clip_d)] * len(images)
+        clip_durations = [_clip_d[0]] + _img_d + _clip_d[1:]
 
     if clip_durations and len(clip_durations) == len(all_media):
         # Per-scene durations (footage-DB scene matching) — scaled so the
@@ -275,7 +285,8 @@ async def _assemble_video(
     concat_txt = os.path.join(workdir, "concat.txt")
     with open(concat_txt, "w", encoding="utf-8") as fh:
         for s in segments:
-            fh.write(f"file '{s}'\n")
+            escaped = s.replace("'", "'\\''")
+            fh.write(f"file '{escaped}'\n")
 
     raw_mp4 = os.path.join(workdir, "raw.mp4")
     # Re-encode (not -c copy) so all segments share an identical timebase /

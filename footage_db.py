@@ -162,7 +162,20 @@ def index_mtime() -> float:
 
 
 def clip_abspath(record: dict) -> str:
-    return os.path.join(FOOTAGE_DIR, record.get("file", ""))
+    """Absolute path of a record's clip. A corrupted ``file`` value that would
+    escape FOOTAGE_DIR maps to a non-existent path, so nothing outside the
+    footage directory is ever read, moved or deleted."""
+    base = os.path.abspath(FOOTAGE_DIR)
+    path = os.path.abspath(os.path.join(base, record.get("file", "") or ""))
+    try:
+        inside = os.path.commonpath([base, path]) == base and path != base
+    except ValueError:   # different drives
+        inside = False
+    if not inside:
+        logger.warning("Footage record %r points outside FOOTAGE_DIR: %r",
+                       record.get("id"), record.get("file"))
+        return os.path.join(base, "_invalid_", "missing")
+    return path
 
 
 # ---------------------------------------------------------------------------
@@ -328,7 +341,7 @@ async def embed_texts(texts: list[str], task_type: str = "RETRIEVAL_DOCUMENT") -
                 last_exc = exc
                 if attempt < max_attempts - 1:
                     logger.warning("Embedding quota exceeded — rotating Gemini key")
-                    gemini_keys.rotate_key(reason="embed 429")
+                    gemini_keys.rotate_key(reason="embed 429", failed_key=api_key)
         if last_exc is not None:
             raise RuntimeError(f"Embedding failed on all API keys: {last_exc}")
     return out
