@@ -152,12 +152,18 @@ async def _clips_via_footage_db(
             n_parts = math.ceil(dur / _FOOTAGE_MAX_SHOT)
             pool = [clip]
             if n_parts > 1 and picks[i]:
-                for alt in picks[i].get("alternates") or []:
-                    ap = alt["path"]
-                    if ap not in used and ap not in pool and os.path.exists(ap):
-                        pool.append(ap)
-                    if len(pool) >= n_parts:
-                        break
+                alts = [
+                    a["path"] for a in picks[i].get("alternates") or []
+                    if os.path.exists(a["path"])
+                ]
+                # Сначала неиспользованные клипы, затем — уже встречавшиеся в
+                # других сценах: лучше повтор, чем один кадр дольше лимита.
+                for allow_used in (False, True):
+                    for ap in alts:
+                        if len(pool) >= n_parts:
+                            break
+                        if ap not in pool and (allow_used or ap not in used):
+                            pool.append(ap)
             if n_parts > 1 and len(pool) > 1:
                 part = dur / n_parts
                 for k in range(n_parts):

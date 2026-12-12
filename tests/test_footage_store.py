@@ -66,6 +66,31 @@ def test_delete_and_replace_all(store):
     assert store.get_record("vid0")["embedding"] == [1.0, 0.0, 0.0, 0.0]   # preserved
 
 
+def test_indexed_at_is_set_once_and_orders_records(store):
+    store.upsert(_rec(0))
+    with store.connect() as conn:
+        conn.execute("UPDATE clips SET created_at = '2024-01-01 00:00:00' WHERE id = 'vid0'")
+    store.upsert(_rec(1))
+    rec0 = store.get_record("vid0", with_embedding=False)
+    assert rec0["indexed_at"] == "2024-01-01 00:00:00"
+    rec0["reviewed"] = True
+    store.upsert(rec0)                      # re-upsert keeps the original indexing time
+    assert store.get_record("vid0")["indexed_at"] == "2024-01-01 00:00:00"
+    assert "indexed_at" not in json.loads(
+        store.connect().execute("SELECT data FROM clips WHERE id = 'vid0'").fetchone()["data"])
+    assert [r["id"] for r in store.load_records()] == ["vid0", "vid1"]
+
+
+def test_migration_adds_created_at_to_old_schema(store, tmp_path):
+    import sqlite3
+    conn = sqlite3.connect(store.DB_PATH)
+    conn.executescript(store._SCHEMA.replace(",\n    created_at TEXT DEFAULT (datetime('now'))", ""))
+    conn.execute("INSERT INTO clips (id, file, reviewed, data, updated_at) VALUES "
+                 "('old', 'f.mp4', 0, '{\"id\": \"old\"}', '2023-05-05 10:00:00')")
+    conn.commit(); conn.close()
+    assert store.get_record("old", with_embedding=False)["indexed_at"] == "2023-05-05 10:00:00"
+
+
 def test_embeddings_matrix_and_similarity(store):
     store.upsert_many([_rec(0), _rec(1), _rec(2, emb=False)])
     ids, mat = store.embeddings_matrix()

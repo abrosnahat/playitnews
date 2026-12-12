@@ -10,7 +10,8 @@ import shutil
 import subprocess
 
 from config import BASE_DIR, YT_CLIP_SKIP
-from video.common import MAX_SEGMENT_SEC, VID_FPS, VID_H, VID_W, _get_audio_duration, _run, _run_async, _video_encoder_args
+from settings import settings
+from video.common import HD_FILTER_VF, MAX_SEGMENT_SEC, VID_FPS, VID_H, VID_W, _get_audio_duration, _run, _run_async, _video_encoder_args
 from video.subtitles import _burn_subtitles_pillow
 
 logger = logging.getLogger(__name__)
@@ -289,13 +290,14 @@ async def _assemble_video(
             fh.write(f"file '{escaped}'\n")
 
     raw_mp4 = os.path.join(workdir, "raw.mp4")
+    hd_vf = f"{HD_FILTER_VF}," if settings.video.hd_filter else ""
     # Re-encode (not -c copy) so all segments share an identical timebase /
     # GOP structure. With -c copy, transitions between image segments and
     # video segments can leave a brief PTS gap that desyncs downstream
     # filters, causing visible glitches for one GOP.
     ok = await _run_async(
         ["ffmpeg", "-y", "-f", "concat", "-safe", "0", "-i", concat_txt,
-         "-vf", f"fps={VID_FPS},setsar=1,format=yuv420p",
+         "-vf", f"fps={VID_FPS},setsar=1,{hd_vf}format=yuv420p",
          *_video_encoder_args(crf=20),
          "-pix_fmt", "yuv420p",
          "-video_track_timescale", "15360",

@@ -55,6 +55,15 @@ _HOOK_FADE_SEC = 0.3
 
 MAX_SEGMENT_SEC = 4.0   # hard cap on any single shot / cut clip, in seconds
 
+# CapCut «HD-питомец»-style grade: a touch more contrast / saturation / warmth
+# plus mild sharpening. Applied once to the concatenated video (before the
+# subtitle overlay, so text stays untouched). Disable with VIDEO_HD_FILTER=0.
+HD_FILTER_VF = (
+    "eq=contrast=1.08:saturation=1.2:brightness=0.02:gamma=1.04,"
+    "colorbalance=rs=0.03:gs=0.01:bs=-0.03:rm=0.02:bm=-0.02,"
+    "unsharp=5:5:0.9:5:5:0.0"
+)
+
 # ---------------------------------------------------------------------------
 # Generic subprocess helper
 # ---------------------------------------------------------------------------

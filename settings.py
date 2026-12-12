@@ -109,6 +109,7 @@ class VideoSettings:
     vision_model: str
     frame_match_verify: bool
     footage_db_enabled: bool
+    hd_filter: bool                 # VIDEO_HD_FILTER — «HD-питомец»-style colour/sharpness grade
 
     @classmethod
     def load(cls) -> "VideoSettings":
@@ -121,6 +122,7 @@ class VideoSettings:
             vision_model=_str("GEMINI_VISION_MODEL", "gemini-3.5-flash-lite"),
             frame_match_verify=_bool("FRAME_MATCH_VERIFY", True),
             footage_db_enabled=_str("FOOTAGE_DB_ENABLED", "1") == "1",
+            hd_filter=_bool("VIDEO_HD_FILTER", True),
         )
 
     @property

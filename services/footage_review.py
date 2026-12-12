@@ -59,11 +59,13 @@ def snapshot() -> dict:
                 "description": r.get("description", ""),
                 "duration": r.get("duration", 0),
                 "upload_date": r.get("upload_date", ""),
+                "indexed_at": r.get("indexed_at", ""),
                 "needs_review": r.get("needs_review") or [],
                 "media_path": fdb.clip_abspath(r),
                 "missing": not os.path.exists(fdb.clip_abspath(r)),
             })
-        # Подозрительные записи (needs_review) — в начало очереди
+        # Свежепроиндексированные — первыми; подозрительные (needs_review) — в начало очереди
+        records.sort(key=lambda x: x["indexed_at"], reverse=True)
         records.sort(key=lambda x: 0 if x["needs_review"] else 1)
         _cache.update(
             mtime=mtime,

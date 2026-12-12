@@ -1849,7 +1849,8 @@ function fvGetTags(card, name) {
 function fvCardHtml(r) {
   const warn = (r.needs_review || []).length
     ? `<div class="fwarn">⚠ ${esc(r.needs_review.join("; "))}</div>` : "";
-  const meta = [r.id, r.upload_date, r.duration ? `${Math.round(r.duration)}s` : "", r.file]
+  const meta = [r.id, r.upload_date, r.indexed_at ? `indexed ${r.indexed_at.slice(0, 10)}` : "",
+    r.duration ? `${Math.round(r.duration)}s` : "", r.file]
     .filter(Boolean).map(esc).join(" · ");
   return `<div class="fcard" data-id="${escA(r.id)}">
     <div class="fvideo">${r.missing

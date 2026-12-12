@@ -37,7 +37,8 @@ CREATE TABLE IF NOT EXISTS clips (
     file       TEXT NOT NULL DEFAULT '',
     reviewed   INTEGER NOT NULL DEFAULT 0,
     data       TEXT NOT NULL,              -- JSON record WITHOUT the embedding
-    updated_at TEXT DEFAULT (datetime('now'))
+    updated_at TEXT DEFAULT (datetime('now')),
+    created_at TEXT DEFAULT (datetime('now'))  -- when the clip was first indexed
 );
 CREATE INDEX IF NOT EXISTS idx_clips_file ON clips(file);
 CREATE TABLE IF NOT EXISTS embeddings (
@@ -79,10 +80,19 @@ def init() -> None:
             except sqlite3.OperationalError:
                 pass
             conn.executescript(_SCHEMA)
+            _migrate(conn)
             n = conn.execute("SELECT COUNT(*) FROM clips").fetchone()[0]
         if n == 0 and os.path.exists(LEGACY_INDEX_PATH):
             _migrate_legacy()
         _initialized = True
+
+
+def _migrate(conn: sqlite3.Connection) -> None:
+    cols = {r["name"] for r in conn.execute("PRAGMA table_info(clips)")}
+    if "created_at" not in cols:
+        conn.execute("ALTER TABLE clips ADD COLUMN created_at TEXT")
+        # Для старых строк лучшей оценки времени индексации нет — берём updated_at.
+        conn.execute("UPDATE clips SET created_at = COALESCE(updated_at, datetime('now'))")
 
 
 # ---------------------------------------------------------------------------
@@ -138,17 +148,24 @@ def _decode(blob: bytes) -> list[float]:
     return np.frombuffer(blob, dtype="<f4").astype(float).tolist()
 
 
+_DERIVED_KEYS = ("embedding", "indexed_at")   # stored in columns, not in ``data``
+
+
 def _row_to_record(row, embedding: list[float] | None = None) -> dict:
     rec = json.loads(row["data"])
+    if "created_at" in row.keys():
+        rec["indexed_at"] = row["created_at"] or ""
     if embedding is not None:
         rec["embedding"] = embedding
     return rec
 
 
 def _upsert(conn: sqlite3.Connection, record: dict) -> None:
-    data = {k: v for k, v in record.items() if k != "embedding"}
+    data = {k: v for k, v in record.items() if k not in _DERIVED_KEYS}
+    # created_at ставится только при первой вставке; при обновлении сохраняется.
     conn.execute(
-        "INSERT INTO clips (id, file, reviewed, data, updated_at) VALUES (?, ?, ?, ?, datetime('now')) "
+        "INSERT INTO clips (id, file, reviewed, data, updated_at, created_at) "
+        "VALUES (?, ?, ?, ?, datetime('now'), datetime('now')) "
         "ON CONFLICT(id) DO UPDATE SET file = excluded.file, reviewed = excluded.reviewed, "
         "data = excluded.data, updated_at = excluded.updated_at",
         (record["id"], record.get("file", "") or "", 1 if record.get("reviewed") else 0,
@@ -187,14 +204,17 @@ def embeddings_count() -> int:
 
 
 def load_records(with_embeddings: bool = False) -> list[dict]:
-    """All records ordered by id. Embeddings only when asked for (slow path)."""
+    """All records in indexing order (oldest first; ``indexed_at`` attached).
+    Embeddings only when asked for (slow path)."""
     init()
     with connect() as conn:
         if not with_embeddings:
-            return [_row_to_record(r) for r in conn.execute("SELECT data FROM clips ORDER BY id")]
+            return [_row_to_record(r) for r in conn.execute(
+                "SELECT data, created_at FROM clips ORDER BY created_at, rowid")]
         rows = conn.execute(
-            "SELECT c.data AS data, e.vec AS vec FROM clips c LEFT JOIN embeddings e ON e.id = c.id "
-            "ORDER BY c.id"
+            "SELECT c.data AS data, c.created_at AS created_at, e.vec AS vec "
+            "FROM clips c LEFT JOIN embeddings e ON e.id = c.id "
+            "ORDER BY c.created_at, c.rowid"
         ).fetchall()
     return [_row_to_record(r, _decode(r["vec"]) if r["vec"] is not None else []) for r in rows]
 
@@ -203,8 +223,8 @@ def get_record(video_id: str, with_embedding: bool = True) -> dict | None:
     init()
     with connect() as conn:
         row = conn.execute(
-            "SELECT c.data AS data, e.vec AS vec FROM clips c LEFT JOIN embeddings e ON e.id = c.id "
-            "WHERE c.id = ?", (video_id,),
+            "SELECT c.data AS data, c.created_at AS created_at, e.vec AS vec "
+            "FROM clips c LEFT JOIN embeddings e ON e.id = c.id WHERE c.id = ?", (video_id,),
         ).fetchone()
     if row is None:
         return None
@@ -242,7 +262,8 @@ def records_by_ids(ids: Iterable[str]) -> dict[str, dict]:
         for i in range(0, len(ids), 500):
             chunk = ids[i:i + 500]
             marks = ",".join("?" for _ in chunk)
-            for row in conn.execute(f"SELECT id, data FROM clips WHERE id IN ({marks})", chunk):
+            for row in conn.execute(
+                    f"SELECT id, data, created_at FROM clips WHERE id IN ({marks})", chunk):
                 out[row["id"]] = _row_to_record(row)
     return out
 
