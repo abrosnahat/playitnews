@@ -110,6 +110,10 @@ class VideoSettings:
     frame_match_verify: bool
     footage_db_enabled: bool
     hd_filter: bool                 # VIDEO_HD_FILTER — «HD-питомец»-style colour/sharpness grade
+    montage: str                    # VIDEO_MONTAGE — "hyperframes" (branded layout) | "ffmpeg" (legacy full-frame)
+    hf_cli: str                     # HYPERFRAMES_CLI — npm spec run through npx (pinned for reproducible renders)
+    hf_timeout_s: float             # HYPERFRAMES_TIMEOUT_S — hard limit for one render
+    infographics_max: int           # VIDEO_INFOGRAPHICS_MAX — max infographic cards per video (0 = off)
 
     @classmethod
     def load(cls) -> "VideoSettings":
@@ -123,6 +127,10 @@ class VideoSettings:
             frame_match_verify=_bool("FRAME_MATCH_VERIFY", True),
             footage_db_enabled=_str("FOOTAGE_DB_ENABLED", "1") == "1",
             hd_filter=_bool("VIDEO_HD_FILTER", True),
+            montage=_str("VIDEO_MONTAGE", "hyperframes").lower(),
+            hf_cli=_str("HYPERFRAMES_CLI", "hyperframes@0.10.43"),
+            hf_timeout_s=_float("HYPERFRAMES_TIMEOUT_S", 900.0),
+            infographics_max=max(0, _int("VIDEO_INFOGRAPHICS_MAX", 2)),
         )
 
     @property

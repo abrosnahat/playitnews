@@ -934,3 +934,57 @@ async def generate_video_script(post_text: str, article_title: str, lang: str = 
     except Exception as exc:
         logger.error("Error generating %s video script: %s", lang.upper(), exc)
         return clean_text[:280].strip()
+
+
+_INFOGRAPHIC_SYSTEM = (
+    "You design short on-screen infographic cards for a vertical news video. "
+    "You only use facts that literally appear in the provided texts — never invent, "
+    "estimate or recall facts. Reply with a JSON array only."
+)
+
+_INFOGRAPHIC_USER = """Narration script (what the narrator says, in order):
+{script}
+
+Source article text:
+{article}
+
+Pick up to {max_items} moments where a card would help the viewer, and only if the texts contain concrete data for it. Choose the type that best fits the news.
+Card types and their fields:
+- "profile": one person or team. Fields: "name" (max 28 chars), "facts" = list of 2-4 objects {{"label": max 14 chars, "value": max 16 chars}} (record, rank, country, title, age ... only what the texts state).
+- "stat": one key number. Fields: "value" (digits as written in the texts, e.g. "$300,000", "5", "12-0"), "label" (max 50 chars, what the number means).
+- "quote": a direct quote. Fields: "text" (the words copied exactly from the texts, max 140 chars), "author" (max 28 chars).
+- "list": ranking, schedule or several items. Fields: "title" (max 30 chars), "items" = 3-5 strings (max 36 chars each).
+- "event": an announced event or fight night. Fields: "title" (event name, max 30 chars), "date" (max 24 chars, e.g. "28 марта 2027"), "place" (city / arena, max 34 chars). Needs "title" and at least one of "date" / "place".
+- "result": the outcome of a fight. Fields: "winner" (max 28 chars), optional "loser" (max 28), "method" (max 24 chars, e.g. "Нокаут", "Сабмишен", "Решение судей"), optional "round" (max 14 chars, e.g. "2 раунд"), optional "time" (m:ss only, e.g. "0:58" ? omit if the texts give no exact time). Only what the texts state.
+- "change": something that went from one value to another (ranking, title holder, weight class, date). Use it only when the texts state BOTH the old and the new value (e.g. "? 4" ? "? 2"); never invent the old one. Fields: "subject" (max 28 chars), optional "label" (max 50 chars, what changed), "before" (max 18 chars), "after" (max 18 chars).
+- "bars": 2-3 comparable numbers in the SAME unit. Fields: "title" (max 30 chars), "items" = 2-3 objects {{"label": max 22 chars, "value": max 12 chars, number with its unit as in the texts}}.
+- "badge": a status pill over the footage (does not replace it; does not count toward the limit). Fields: "status" = one of "official" (officially announced / confirmed), "rumor" (rumour, unconfirmed, "might"), "insider" (insider / reported by sources). It is free: add one whenever the news is clearly official ("officially announced / confirmed"), a rumour ("may / might / reportedly") or from insiders.
+Every card also has "anchor": 1-3 consecutive words copied EXACTLY from the narration script, at the point where the narrator starts speaking about the card's subject.
+Write all card text in {language}. Copy names, numbers and quotes exactly as they appear in the texts (keep the same spelling). Write numbers as digits. Use each type at most once.
+If no card is clearly supported by the texts, return [].
+Return ONLY a JSON array like [{{"type": "stat", "anchor": "...", "value": "...", "label": "..."}}]."""
+
+
+async def generate_infographics(script: str, article_text: str, lang: str = "en", max_items: int = 2) -> list[dict]:
+    """
+    Ask the LLM for infographic cards (profile / stat / quote / list / event / result / change / bars / badge) supported by
+    the narration script and article text. Returns raw dicts (unvalidated — see
+    ``video.infographics.validate``); an empty list on any failure.
+    """
+    language = "Russian" if lang == "ru" else "English"
+    user = _INFOGRAPHIC_USER.format(
+        script=script.strip(), article=article_text.strip()[:3000],
+        max_items=max_items, language=language,
+    )
+    try:
+        raw = await _call_llm_chat(
+            [{"role": "system", "content": _INFOGRAPHIC_SYSTEM},
+             {"role": "user", "content": user}],
+            num_predict=3000, timeout=120,
+        )
+        m = re.search(r"\[.*\]", raw, re.S)
+        parsed = json.loads(m.group(0)) if m else []
+        return [d for d in parsed if isinstance(d, dict)]
+    except Exception as exc:
+        logger.warning("generate_infographics failed: %s", exc)
+        return []

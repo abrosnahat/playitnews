@@ -81,14 +81,18 @@ def maybe_cleanup_post_files(post_id: int) -> None:
         delete_post_files(post_id, post, reason="fully published")
 
 
-def delete_post_files(post_id: int, post: dict, reason: str = "") -> None:
+def delete_post_files(post_id: int, post: dict, reason: str = "") -> int:
     """Remove every working file tied to a post (images, videos).
 
     Removes article images, downloaded/article videos and the generated
     videos (plus their thumbnails). Idempotent — it skips files that are
     already gone and only touches files inside the project directory.
+    Returns the number of files actually removed (0 when nothing was left).
     """
+    removed = 0
+
     def _safe_remove(path: str) -> None:
+        nonlocal removed
         if not path:
             return
         full = os.path.realpath(os.path.abspath(path))
@@ -98,6 +102,7 @@ def delete_post_files(post_id: int, post: dict, reason: str = "") -> None:
         try:
             if os.path.isfile(full):
                 os.remove(full)
+                removed += 1
                 logger.info("Cleanup #%d: removed file %s", post_id, full)
         except OSError as exc:
             logger.warning("Cleanup #%d: could not delete %s: %s", post_id, full, exc)
@@ -119,7 +124,9 @@ def delete_post_files(post_id: int, post: dict, reason: str = "") -> None:
     for extra in glob.glob(os.path.join(VIDEOS_DIR, f"short_{post_id}_*")):
         _safe_remove(extra)
 
-    logger.info("Cleanup #%d: %s — working files removed", post_id, reason or "files removed")
+    if removed:
+        logger.info("Cleanup #%d: %s — %d working files removed", post_id, reason or "files removed", removed)
+    return removed
 
 
 def delete_media(post_id: int, kind: str, full_path: str, original: str) -> tuple[bool, bool]:
@@ -162,8 +169,8 @@ def cleanup_stale_files(days: int) -> dict[str, int]:
     live_refs: set[str] = set()
     for post in db.list_retention_posts(days):
         if post.get("stale"):
-            delete_post_files(post["id"], post, reason=f"stale {post.get('status')} post (> {days} d)")
-            stats["posts"] += 1
+            if delete_post_files(post["id"], post, reason=f"stale {post.get('status')} post (> {days} d)"):
+                stats["posts"] += 1
             continue
         paths = [*post.get("image_paths", []), *post.get("video_paths", [])]
         for gen in (post.get("generated_video_path"), post.get("generated_video_path_ru")):

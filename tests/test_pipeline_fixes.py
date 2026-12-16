@@ -101,3 +101,5 @@ def test_retention_sweep(tmp_path, monkeypatch):
     assert not stale_img.exists() and not orphan.exists()
     assert live_img.exists()
     assert live_id
+    # Повторный прогон: файлов уже нет — пост не считается и не логируется заново.
+    assert posts.cleanup_stale_files(14)["posts"] == 0

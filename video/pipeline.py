@@ -4,6 +4,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import os
+import re
 import shutil
 import tempfile
 import uuid
@@ -13,11 +14,14 @@ import aiohttp
 from config import VIDEOS_DIR
 from config import YT_CLIP_SKIP
 import scraper as _scraper
+from settings import settings
+from video import hf_montage
 from video.assemble import _assemble_video
 from video.clips.footage import _clips_via_footage_db
 from video.clips.scoring import _cut_clips_from_video
 from video.clips.youtube import _download_multiple_yt_videos
-from video.common import _article_source, _get_audio_duration
+from video.common import HOOK_CARD_SEC, _article_source, _get_audio_duration
+from video.infographics import plan_infographics
 from video.tts.gemini import TTS_BACKEND
 from video.tts.synth import TTS_VOICE, TTS_VOICE_RU, _synthesize_voice
 
@@ -175,11 +179,30 @@ async def create_short_video(
             "Assembling video: %d images, %d clips, %.1f s audio",
             len(all_images), len(all_clips), audio_dur,
         )
+        # Infographic cards (vs / profile / stat / quote / list) — only for the
+        # Hyperframes layout, and only data the narration / article really contain.
+        infographics: list[dict] = []
+        if (settings.video.montage == "hyperframes" and hf_montage.available()
+                and settings.video.infographics_max > 0):
+            article_text = re.sub(
+                r"<[^>]+>", "",
+                (post.get("ru_post_text") or post.get("post_text", "")) if lang == "ru"
+                else post.get("post_text", ""),
+            )
+            infographics = await plan_infographics(
+                script, article_text, cues, audio_dur,
+                HOOK_CARD_SEC if (hook_text or "").strip() else 0.0,
+                lang, settings.video.infographics_max,
+            )
+
         ok = await _assemble_video(
             all_images, all_clips, audio_path, cues, output_path, workdir,
             n_article_clips=n_article_clips,
             clip_durations=fdb_durations,
             hook_text=hook_text,
+            brand=hf_montage.brand_for(post),
+            logo_path=hf_montage.logo_for(post),
+            infographics=infographics,
         )
         return output_path if ok else None
 

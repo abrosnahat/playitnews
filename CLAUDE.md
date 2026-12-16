@@ -44,7 +44,7 @@ word-level subtitles and scene-matched footage → publishes to:
 | --- | --- |
 | `web/` | Flask blueprints: `routes_posts` (feed, approve/cancel/republish, media), `routes_video` (manual/career posts, generate-video + SSE), `routes_publish` (social publish + SSE), `routes_footage` (footage review), `routes_tts`. Routes validate input and shape JSON only. |
 | `services/` | Business logic shared by the dashboard and `main.py`: `telegram` (publish/republish a post to the project's channels), `publish` (Instagram/YouTube/VK/Threads with structured per-platform results), `video_jobs` (the generate-video job), `posts` (feed, published-platform bookkeeping, file cleanup), `tasks` (SQLite-backed background task registry + SSE streaming + log bridge), `media` (ffprobe / Telegram transcoding), `footage_review`, `common`. |
-| `video/` | Short-video generation: `common` (constants, ffmpeg helpers, encoder detection), `tts/` (`gemini` backend, `timing` word timings, `translit`, `synth` entry points), `subtitles`, `clips/` (`youtube` yt-dlp, `vision` Gemini verify, `scoring` motion/EAST smart cuts, `fetch` clip collection, `footage` local-DB scene matching), `assemble`, `pipeline` (`create_short_video`). Public API is re-exported from `video/__init__.py`. |
+| `video/` | Short-video generation: `common` (constants, ffmpeg helpers, encoder detection), `tts/` (`gemini` backend, `timing` word timings, `translit`, `synth` entry points), `subtitles`, `clips/` (`youtube` yt-dlp, `vision` Gemini verify, `scoring` motion/EAST smart cuts, `fetch` clip collection, `footage` local-DB scene matching), `assemble`, `hf_montage` (branded Hyperframes layout: footage in a framed window, HTML/GSAP subtitles + hook + progress bar + infographic cards; template in `video/hf/`), `infographics` (validates LLM-proposed profile / stat / quote / list / event / result / change / bars / badge cards against the script + article text and pins them to the narration by anchor words), `pipeline` (`create_short_video`). Public API is re-exported from `video/__init__.py`. |
 
 ### Modules
 | File | Responsibility |
@@ -101,7 +101,12 @@ word-level subtitles and scene-matched footage → publishes to:
 py -3.12 -m venv .venv
 .\.venv\Scripts\pip install -r requirements.txt
 ```
-Python 3.11+. `ffmpeg` and `yt-dlp` must be on `PATH`. All direct imports are
+Python 3.11+. `ffmpeg` and `yt-dlp` must be on `PATH`. The default
+`VIDEO_MONTAGE=hyperframes` layout also needs Node.js (`npx`; Chrome is fetched
+on the first render) — without it, or if a render fails, `video.assemble` falls
+back to the legacy full-frame ffmpeg + Pillow montage (`VIDEO_MONTAGE=ffmpeg`
+forces it). The brand text in the header comes from `projects.json →
+video.brand` (default: the project `title`). All direct imports are
 declared in `requirements.txt` (including `httpx`, `numpy`, `yarl`,
 `google-api-python-client`, `google-auth-oauthlib`).
 
@@ -133,7 +138,7 @@ defaults documented there): `TTS_*`, `GEMINI_TTS_*`, `CLOUDFLARE_*`,
 `HOOK_CARD_SEC`, `VIDEO_ENCODER`, `YT_COOKIES_*`, `GEMINI_VISION_MODEL`,
 `FRAME_MATCH_VERIFY`, `SMART_*`, `FOOTAGE_*`, `GITHUB_MEDIA_*`,
 `INSTAGRAM_API_SNI`, `FIGHTER_FACTS_*`, `CLOUDFLARED_LOG`,
-`DASHBOARD_PUBLIC_URL`. `settings` re-reads `.env` when the file changes, so
+`DASHBOARD_PUBLIC_URL`, `VIDEO_MONTAGE`, `HYPERFRAMES_CLI`, `HYPERFRAMES_TIMEOUT_S`, `VIDEO_INFOGRAPHICS_MAX` (0 disables cards). `settings` re-reads `.env` when the file changes, so
 tokens can be rotated without a restart.
 
 Everything project-specific lives in `projects.json` (gitignored): `title`,

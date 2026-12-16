@@ -76,11 +76,9 @@ def _parse_vtt_cues(vtt_path: str) -> list[tuple[float, float, str]]:
     return cues
 
 
-def _find_system_font(size: int):
-    """Return a PIL ImageFont, preferring Impact on macOS."""
-    from PIL import ImageFont
+def _font_candidates() -> list[str]:
     _win_fonts = os.path.join(os.environ.get("WINDIR", r"C:\\Windows"), "Fonts")
-    candidates = [
+    return [
         # Windows
         os.path.join(_win_fonts, "impact.ttf"),
         os.path.join(_win_fonts, "arialbd.ttf"),
@@ -95,7 +93,17 @@ def _find_system_font(size: int):
         "/usr/share/fonts/truetype/msttcorefonts/Impact.ttf",
         "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
     ]
-    for path in candidates:
+
+
+def _find_system_font_path() -> str | None:
+    """First existing display font (Impact preferred) — shared by Pillow and Hyperframes."""
+    return next((p for p in _font_candidates() if os.path.exists(p)), None)
+
+
+def _find_system_font(size: int):
+    """Return a PIL ImageFont, preferring Impact on macOS."""
+    from PIL import ImageFont
+    for path in _font_candidates():
         if os.path.exists(path):
             try:
                 return ImageFont.truetype(path, size)

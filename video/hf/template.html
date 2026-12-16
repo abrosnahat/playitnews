@@ -1,0 +1,155 @@
+﻿<!doctype html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=1080, height=1920" />
+<script src="gsap.min.js"></script>
+<style>
+{{FONT_FACE}}
+:root {
+  --red: #dc0a0a;
+  --red-hot: #ff3b2f;
+  --white: #ffffff;
+  --display: "HFDisplay", Impact, "Arial Black", "DejaVu Sans", sans-serif;
+  --frame-x: {{FRAME_X}}px;
+  --frame-y: {{FRAME_Y}}px;
+  --frame-w: {{FRAME_W}}px;
+  --frame-h: {{FRAME_H}}px;
+  --grad: linear-gradient(180deg, var(--red) 0%, #ff6a5e 45%, var(--white) 100%);
+}
+* { margin: 0; padding: 0; box-sizing: border-box; }
+html, body { width: 1080px; height: 1920px; overflow: hidden; background: #08080a; }
+#root { position: relative; width: 1080px; height: 1920px; overflow: hidden; font-family: var(--display); }
+
+/* ── background ───────────────────────────────────────────── */
+#bg { position: absolute; inset: 0; background: radial-gradient(120% 70% at 50% 30%, #1b0b0b 0%, #08080a 70%); }
+#bg .streak { position: absolute; width: 1500px; height: 360px; left: -210px; transform: rotate(-24deg); }
+#bg .s1 { top: 120px; background: linear-gradient(90deg, rgba(220,10,10,0) 0%, rgba(220,10,10,.55) 50%, rgba(220,10,10,0) 100%); }
+#bg .s2 { top: 1500px; background: linear-gradient(90deg, rgba(255,255,255,0) 0%, rgba(255,255,255,.16) 50%, rgba(255,255,255,0) 100%); }
+#bg .glow { position: absolute; left: 50%; top: 520px; width: 1300px; height: 1300px; margin-left: -650px; border-radius: 50%; background: radial-gradient(circle, rgba(220,10,10,.45) 0%, rgba(220,10,10,0) 65%); }
+#bg .oct { position: absolute; left: 50%; top: 50%; width: 1500px; height: 1500px; margin: -750px 0 0 -750px; }
+#bg .beam { position: absolute; top: -200px; width: 260px; height: 2400px; background: linear-gradient(90deg, rgba(255,255,255,0), rgba(255,255,255,.13), rgba(255,255,255,0)); transform: rotate(18deg); }
+#bg .speed { position: absolute; left: -700px; width: 700px; height: 4px; border-radius: 2px; background: linear-gradient(90deg, rgba(255,255,255,0), rgba(255,90,70,.9), rgba(255,255,255,.9)); }
+#bg .dot { position: absolute; border-radius: 50%; }
+#bg .stripes { position: absolute; inset: 0; background: repeating-linear-gradient(135deg, rgba(255,255,255,.035) 0 2px, transparent 2px 26px); }
+#bg .vignette { position: absolute; inset: 0; background: radial-gradient(90% 60% at 50% 50%, transparent 55%, rgba(0,0,0,.65) 100%); }
+
+/* ── brand header ─────────────────────────────────────────── */
+#brand { position: absolute; left: 0; width: 1080px; top: 62px; text-align: center; }
+#brand .lockup { display: inline-flex; align-items: baseline; gap: 22px; transform: skewX(-10deg); font-size: 168px; line-height: 1; letter-spacing: 2px; }
+#brand .b1, #brand .b2 { -webkit-text-stroke: 7px #000; paint-order: stroke fill; -webkit-background-clip: text; background-clip: text; color: transparent; }
+#brand .b1 { background-image: linear-gradient(180deg, var(--red-hot) 0%, var(--red) 100%); }
+#brand .b2 { background-image: linear-gradient(180deg, #fff 0%, #cfcfcf 100%); }
+#brand .rule { margin: 6px auto 0; width: 700px; height: 10px; transform: skewX(-30deg); background: linear-gradient(90deg, var(--red) 0%, var(--white) 100%); box-shadow: 0 0 24px rgba(220,10,10,.7); transform-origin: left center; }
+#brand.has-logo { top: 22px; }
+#brand.has-logo .rule { display: none; }
+#brand.has-logo .lockup { transform: none; display: block; font-size: 0; }
+#logo { display: block; width: 270px; height: 270px; margin: 0 auto; border-radius: 50%; object-fit: cover; -webkit-mask-image: radial-gradient(circle, #000 66%, transparent 71%); mask-image: radial-gradient(circle, #000 66%, transparent 71%); }
+
+/* ── framed footage ───────────────────────────────────────── */
+#frame-wrap { position: absolute; left: var(--frame-x); top: var(--frame-y); width: var(--frame-w); height: var(--frame-h); }
+#frame { position: relative; width: 100%; height: 100%; padding: 9px; border-radius: 42px; box-shadow: 0 0 70px rgba(220,10,10,.55), 0 18px 60px rgba(0,0,0,.45); }
+#frame::after { content: ""; position: absolute; inset: 0; padding: 9px; border-radius: 42px; background: linear-gradient(155deg, var(--red-hot) 0%, var(--red) 38%, #ffffff 100%); -webkit-mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0); -webkit-mask-composite: xor; mask-composite: exclude; pointer-events: none; }
+#frame-inner { position: relative; width: 100%; height: 100%; border-radius: 34px; overflow: hidden; background: rgba(0,0,0,.25); }
+#footage { position: absolute; left: 0; top: 0; width: 100%; height: 100%; object-fit: cover; }
+#grade { position: absolute; inset: 0; pointer-events: none; background: radial-gradient(120% 90% at 50% 50%, transparent 55%, rgba(0,0,0,.55) 100%), linear-gradient(180deg, rgba(220,10,10,.10) 0%, transparent 35%, rgba(0,0,0,.18) 100%); }
+
+/* ── infographic cards (inside the footage frame) ─────────── */
+.ig { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; }
+.ig .scrim { position: absolute; inset: 0; background: radial-gradient(90% 60% at 50% 40%, rgba(58,8,8,.82) 0%, rgba(18,6,10,.82) 55%, rgba(6,6,8,.85) 100%); }
+.ig .panel { position: relative; width: 100%; height: 100%; display: flex; align-items: center; }
+.ig .panel-in { zoom: 1.25; width: 100%; display: block; padding: 60px 56px; text-align: center; color: #fff; text-transform: uppercase; }
+.gt { display: inline-block; transform: skewX(-10deg); -webkit-background-clip: text; background-clip: text; color: transparent; background-image: var(--grad); }
+.pf-name { font-size: 88px; line-height: 1.05; margin-bottom: 30px; }
+.facts { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; }
+.fact { padding: 16px 18px; text-align: left; border-left: 6px solid var(--red); background: rgba(255,255,255,.06); }
+.fact-l { font-size: 28px; color: #ff5a4d; }
+.fact-v { margin-top: 4px; font-size: 50px; line-height: 1.05; }
+.st-val { display: inline-block; font-variant-numeric: tabular-nums; font-size: 210px; line-height: 1.05; padding: 0 12px; white-space: nowrap; }
+.st-label { margin-top: 18px; font-size: 52px; line-height: 1.15; }
+.q-mark { font-size: 190px; line-height: .65; height: 100px; }
+.q-text { font-size: 58px; line-height: 1.18; text-transform: none; }
+.q-author { margin-top: 28px; font-size: 46px; }
+.ls-title { font-size: 62px; line-height: 1.05; margin-bottom: 26px; }
+.ls-row { display: flex; align-items: center; gap: 22px; margin: 14px 0; text-align: left; font-size: 46px; line-height: 1.1; }
+.ev-title { font-size: 84px; line-height: 1.06; margin-bottom: 34px; padding: 0 10px; }
+.ev-chips { display: flex; flex-direction: column; gap: 16px; align-items: center; }
+.ev-chip { display: flex; align-items: center; gap: 18px; padding: 16px 30px; min-width: 520px; justify-content: center; font-size: 50px; line-height: 1.1; background: rgba(255,255,255,.07); border-left: 8px solid var(--red); }
+.ev-chip i { flex: 0 0 18px; height: 18px; border-radius: 50%; background: var(--red-hot); box-shadow: 0 0 14px rgba(255,60,40,.9); }
+.rs-win { font-size: 84px; line-height: 1.05; padding: 0 10px; }
+.rs-method { font-size: 132px; line-height: 1.05; margin: 6px 0 16px; padding: 0 10px; }
+.rs-meta { display: flex; gap: 16px; justify-content: center; }
+.rs-chip { padding: 10px 30px; font-size: 50px; line-height: 1.1; background: linear-gradient(155deg, #ff6a5e 0%, #dc0a0a 60%, #a30707 100%); color: #fff; }
+.rs-lose { display: inline-flex; align-items: center; gap: 14px; margin-top: 26px; font-size: 40px; color: #9a9aa6; }
+.rs-lose i { width: 12px; height: 12px; background: #dc0a0a; transform: rotate(45deg); }
+.ch-subject { font-size: 70px; line-height: 1.05; padding: 0 10px; }
+.ch-label { margin-top: 10px; font-size: 38px; color: #cfcfd6; }
+.ch-row { display: flex; align-items: center; justify-content: center; gap: 30px; margin-top: 34px; }
+.ch-before { font-size: 70px; line-height: 1.05; color: #8d8d99; text-decoration: line-through; text-decoration-color: var(--red); text-decoration-thickness: 6px; }
+.ch-row.stack { flex-direction: column; gap: 18px; }
+.ch-row.stack .ch-arrow { transform: rotate(90deg); }
+.ch-arrow { width: 0; height: 0; border-top: 34px solid transparent; border-bottom: 34px solid transparent; border-left: 56px solid var(--red-hot); filter: drop-shadow(0 0 12px rgba(255,60,40,.8)); }
+.ch-after { font-size: 110px; line-height: 1.05; padding: 0 10px; }
+.br-row { margin: 26px 0; text-align: left; }
+.br-head { display: flex; justify-content: space-between; align-items: baseline; gap: 20px; font-size: 44px; line-height: 1.1; }
+.br-v { font-size: 56px; }
+.br-track { margin-top: 10px; height: 26px; border-radius: 13px; background: rgba(255,255,255,.1); overflow: hidden; }
+.br-fill { height: 100%; border-radius: 13px; transform-origin: left center; background: linear-gradient(90deg, var(--red) 0%, #ff6a5e 55%, #fff 100%); }
+.badge { position: absolute; left: 26px; top: 26px; display: inline-flex; align-items: center; gap: 12px; padding: 12px 26px; border-radius: 40px; font-size: 40px; line-height: 1; letter-spacing: 2px; color: #fff; background: rgba(8,8,10,.82); border: 3px solid var(--red-hot); box-shadow: 0 0 24px rgba(220,10,10,.6); }
+.badge i { width: 16px; height: 16px; border-radius: 50%; background: var(--red-hot); box-shadow: 0 0 12px rgba(255,60,40,.95); }
+.b-official { border-color: #35d07f; box-shadow: 0 0 24px rgba(53,208,127,.55); } .b-official i { background: #35d07f; box-shadow: 0 0 12px rgba(53,208,127,.95); }
+.b-rumor { border-color: #ffb02e; box-shadow: 0 0 24px rgba(255,176,46,.55); } .b-rumor i { background: #ffb02e; box-shadow: 0 0 12px rgba(255,176,46,.95); }
+.b-insider { border-color: #5aa8ff; box-shadow: 0 0 24px rgba(90,168,255,.55); } .b-insider i { background: #5aa8ff; box-shadow: 0 0 12px rgba(90,168,255,.95); }
+.ls-num { flex: 0 0 66px; height: 66px; border-radius: 50%; display: flex; align-items: center; justify-content: center; font-size: 38px; color: #111; background: linear-gradient(155deg, #ff6a5e 0%, #dc0a0a 55%, #fff 140%); }
+
+/* ── hook card ────────────────────────────────────────────── */
+#hook { position: absolute; left: var(--frame-x); width: var(--frame-w); top: calc(var(--frame-y) + var(--frame-h) * 0.30); }
+#hook .band { background: rgba(0,0,0,.62); padding: 34px 28px; text-align: center; }
+#hook .txt { display: inline-block; transform: skewX(-10deg); font-size: 104px; line-height: 1.08; text-transform: uppercase; -webkit-background-clip: text; background-clip: text; color: transparent; background-image: var(--grad); }
+
+/* ── word subtitles ───────────────────────────────────────── */
+#subs { position: absolute; left: 0; width: 1080px; top: {{SUB_TOP}}px; height: {{SUB_H}}px; }
+#subs .w { position: absolute; left: 0; width: 1080px; top: 0; height: {{SUB_H}}px; display: flex; align-items: center; justify-content: center; }
+#subs .w span { display: inline-block; transform: skewX(-10deg); font-size: 118px; line-height: 1.1; white-space: nowrap; -webkit-background-clip: text; background-clip: text; color: transparent; background-image: var(--grad); }
+
+/* ── progress ─────────────────────────────────────────────── */
+#progress { position: absolute; left: var(--frame-x); width: var(--frame-w); top: {{PROGRESS_TOP}}px; height: 14px; border-radius: 7px; background: rgba(255,255,255,.18); overflow: hidden; }
+#bar { width: 100%; height: 100%; transform-origin: left center; background: linear-gradient(90deg, var(--red) 0%, #fff 100%); }
+</style>
+</head>
+<body>
+<div id="root" data-composition-id="main" data-start="0" data-duration="{{DURATION}}" data-width="1080" data-height="1920" data-fps="30">
+  <div id="bg">
+    <div class="streak s1"></div>
+    <div class="streak s2"></div>
+    <div class="stripes"></div>
+    <div class="vignette"></div>
+  </div>
+
+  <div id="brand" class="{{BRAND_CLASS}}">
+    <div class="lockup" id="lockup">{{BRAND_HTML}}</div>
+    <div class="rule" id="rule"></div>
+  </div>
+
+  <div id="frame-wrap">
+    <div id="frame">
+      <div id="frame-inner">
+        <video id="footage" src="media/footage.mp4" muted playsinline data-start="0" data-duration="{{DURATION}}"></video>
+        <div id="grade"></div>
+{{IG_HTML}}
+      </div>
+    </div>
+  </div>
+
+{{HOOK_HTML}}
+
+  <div id="subs">
+{{WORDS_HTML}}
+  </div>
+
+  <div id="progress"><div id="bar"></div></div>
+</div>
+<script id="hf-data" type="application/json">{{DATA_JSON}}</script>
+<script src="scene.js"></script>
+</body>
+</html>

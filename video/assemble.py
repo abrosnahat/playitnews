@@ -12,6 +12,7 @@ import subprocess
 from config import BASE_DIR, YT_CLIP_SKIP
 from settings import settings
 from video.common import HD_FILTER_VF, MAX_SEGMENT_SEC, VID_FPS, VID_H, VID_W, _get_audio_duration, _run, _run_async, _video_encoder_args
+from video import hf_montage
 from video.subtitles import _burn_subtitles_pillow
 
 logger = logging.getLogger(__name__)
@@ -20,6 +21,11 @@ logger = logging.getLogger(__name__)
 # Directory with royalty-free background music tracks (mp3/wav/flac/ogg/m4a).
 # Lives at the repo root (<BASE_DIR>/music), not inside the video/ package.
 MUSIC_DIR = os.path.join(BASE_DIR, "music")
+
+FOOTAGE_TRIM_SEC = 0.2     # cut off the start of every footage shot
+FOOTAGE_ZOOM = 1.03        # +3 % scale
+FOOTAGE_SPEED = 1.02       # +2 % speed
+FOOTAGE_GRADE_VF = "eq=brightness=0.04:contrast=1.07,hue=h=6:s=1.05"
 
 
 # ---------------------------------------------------------------------------
@@ -120,7 +126,12 @@ def _make_video_segment(
     """Trim and scale a video clip to the required output format.
     Uses -stream_loop so source clips shorter than duration are looped.
     skip_secs: seek into the source before cutting (e.g. to skip intros)."""
-    ss_args = ["-ss", f"{skip_secs:.3f}"] if skip_secs > 0 else []
+    # Uniqueness tweaks on every footage shot: cut the first FOOTAGE_TRIM_SEC,
+    # +3% zoom (centre crop), +2% speed, slight brightness/contrast/hue shift.
+    skip_secs += FOOTAGE_TRIM_SEC
+    ss_args = ["-ss", f"{skip_secs:.3f}"]
+    zoom_w = int(target_w * FOOTAGE_ZOOM) // 2 * 2
+    zoom_h = int(target_h * FOOTAGE_ZOOM) // 2 * 2
     return _run(
         [
             "ffmpeg", "-y",
@@ -129,10 +140,12 @@ def _make_video_segment(
             "-i", vid_path,
             "-t", f"{duration:.3f}",
             "-vf", (
-                f"scale={target_w}:{target_h}:force_original_aspect_ratio=increase,"
+                f"setpts=PTS/{FOOTAGE_SPEED},"
+                f"scale={zoom_w}:{zoom_h}:force_original_aspect_ratio=increase,"
                 f"crop={target_w}:{target_h},"
                 f"setsar=1,"
-                f"fps={VID_FPS}"
+                f"fps={VID_FPS},"
+                f"{FOOTAGE_GRADE_VF}"
             ),
             *_video_encoder_args(crf=23),
             "-pix_fmt", "yuv420p",
@@ -169,6 +182,9 @@ async def _assemble_video(
     n_article_clips: int = 0,
     clip_durations: list[float] | None = None,
     hook_text: str | None = None,
+    brand: str | None = None,
+    logo_path: str | None = None,
+    infographics: list[dict] | None = None,
 ) -> bool:
     """
     Assemble portrait video:
@@ -176,6 +192,8 @@ async def _assemble_video(
       2. Concat segments
       3. Overlay TTS audio
       4. Burn subtitles
+    With VIDEO_MONTAGE=hyperframes steps 1, 2 and 4 are replaced by the branded
+    framed layout rendered by ``video.hf_montage`` (ffmpeg path = fallback).
     Final file written to output_path.
     """
     audio_dur = _get_audio_duration(audio_path)
@@ -219,9 +237,7 @@ async def _assemble_video(
     else:
         seg_durs = [audio_dur / len(all_media)] * len(all_media)  # equal time per item
 
-    seg_w, seg_h = VID_W, VID_H
-
-    # ── Step 1: build segments (parallel) ────────────────────────────────
+    # ── Step 1: plan the shots ───────────────────────────────────────────
     # Article clips are always the first n_article_clips entries in `clips`.
     # Track which media indices correspond to article clips for skip logic.
     article_clip_set = set(clips[:n_article_clips])
@@ -254,59 +270,95 @@ async def _assemble_video(
             consumed[media] = offset + part
             plan.append((media, False, part, offset))
 
-    async def _build_segment(i, media, img_flag, dur, skip):
-        seg_path = os.path.join(workdir, f"seg_{i:03d}.mp4")
-        if img_flag:
-            ok = await asyncio.to_thread(
-                _make_image_segment, media, dur, seg_path, seg_w, seg_h,
-            )
-        else:
-            ok = await asyncio.to_thread(
-                _make_video_segment, media, dur, seg_path, skip, seg_w, seg_h,
-            )
-        if not ok:
+    # ── Steps 1-2: build segments (parallel) + concat ─────────────────────
+    async def _build_raw(
+        seg_w: int, seg_h: int, name: str, extra_vf: str = "",
+    ) -> tuple[str, list[float]] | None:
+        """Cut every planned shot to seg_w×seg_h and concat them.
+
+        Returns (path, durations of the shots that made it in) or None.
+        """
+        async def _build_segment(i, media, img_flag, dur, skip):
+            seg_path = os.path.join(workdir, f"{name}_seg_{i:03d}.mp4")
+            if img_flag:
+                ok = await asyncio.to_thread(
+                    _make_image_segment, media, dur, seg_path, seg_w, seg_h,
+                )
+            else:
+                ok = await asyncio.to_thread(
+                    _make_video_segment, media, dur, seg_path, skip, seg_w, seg_h,
+                )
+            return seg_path if ok else None
+
+        seg_results = await asyncio.gather(
+            *[_build_segment(i, *p) for i, p in enumerate(plan)]
+        )
+        segments: list[str] = []
+        durations: list[float] = []
+        for i, p in enumerate(seg_results):
+            if p is None:
+                logger.warning("Skipping failed segment %d", i)
+                continue
+            segments.append(p)
+            durations.append(plan[i][2])
+
+        if not segments:
+            logger.error("All segments failed — cannot build video")
             return None
-        return seg_path
 
-    seg_results = await asyncio.gather(
-        *[_build_segment(i, *p) for i, p in enumerate(plan)]
-    )
-    segments = []
-    for i, p in enumerate(seg_results):
-        if p is None:
-            logger.warning("Skipping failed segment %d", i)
-            continue
-        segments.append(p)
+        concat_txt = os.path.join(workdir, f"{name}_concat.txt")
+        with open(concat_txt, "w", encoding="utf-8") as fh:
+            for s in segments:
+                escaped = s.replace("'", "'\\''")
+                fh.write(f"file '{escaped}'\n")
 
-    if not segments:
-        logger.error("All segments failed — cannot build video")
-        return False
+        raw_mp4 = os.path.join(workdir, f"{name}.mp4")
+        hd_vf = f"{HD_FILTER_VF}," if settings.video.hd_filter else ""
+        extra = f"{extra_vf}," if extra_vf else ""
+        # Re-encode (not -c copy) so all segments share an identical timebase /
+        # GOP structure. With -c copy, transitions between image segments and
+        # video segments can leave a brief PTS gap that desyncs downstream
+        # filters, causing visible glitches for one GOP.
+        ok = await _run_async(
+            ["ffmpeg", "-y", "-f", "concat", "-safe", "0", "-i", concat_txt,
+             "-vf", f"fps={VID_FPS},setsar=1,{hd_vf}{extra}format=yuv420p",
+             *_video_encoder_args(crf=20),
+             "-pix_fmt", "yuv420p",
+             "-video_track_timescale", "15360",
+             "-an",
+             raw_mp4],
+            timeout=300,
+        )
+        return (raw_mp4, durations) if ok else None
 
-    # ── Step 2: concat ────────────────────────────────────────────────────
-    concat_txt = os.path.join(workdir, "concat.txt")
-    with open(concat_txt, "w", encoding="utf-8") as fh:
-        for s in segments:
-            escaped = s.replace("'", "'\\''")
-            fh.write(f"file '{escaped}'\n")
+    # Branded Hyperframes layout: footage in a smaller frame, subtitles / hook /
+    # progress drawn in HTML. Any failure falls back to the full-frame ffmpeg path.
+    mixed_video: str | None = None
+    if settings.video.montage == "hyperframes":
+        if not hf_montage.available():
+            logger.warning("VIDEO_MONTAGE=hyperframes but npx is not on PATH — using ffmpeg montage")
+        else:
+            built = await _build_raw(
+                hf_montage.INNER_W, hf_montage.INNER_H, "hf_raw",
+                extra_vf=hf_montage.FOOTAGE_NOISE_VF,
+            )
+            if built:
+                raw_hf, durs = built
+                cuts = [sum(durs[:i]) for i in range(1, len(durs))]
+                mixed_video = await hf_montage.render_montage(
+                    raw_hf, cuts, cues, audio_dur, workdir,
+                    brand=brand or hf_montage.brand_for({}), hook_text=hook_text,
+                    logo_path=logo_path, infographics=infographics,
+                )
+            if not mixed_video:
+                logger.warning("Hyperframes montage failed — falling back to ffmpeg montage")
+    layout_done = mixed_video is not None
 
-    raw_mp4 = os.path.join(workdir, "raw.mp4")
-    hd_vf = f"{HD_FILTER_VF}," if settings.video.hd_filter else ""
-    # Re-encode (not -c copy) so all segments share an identical timebase /
-    # GOP structure. With -c copy, transitions between image segments and
-    # video segments can leave a brief PTS gap that desyncs downstream
-    # filters, causing visible glitches for one GOP.
-    ok = await _run_async(
-        ["ffmpeg", "-y", "-f", "concat", "-safe", "0", "-i", concat_txt,
-         "-vf", f"fps={VID_FPS},setsar=1,{hd_vf}format=yuv420p",
-         *_video_encoder_args(crf=20),
-         "-pix_fmt", "yuv420p",
-         "-video_track_timescale", "15360",
-         "-an",
-         raw_mp4],
-        timeout=300,
-    )
-    if not ok:
-        return False
+    if mixed_video is None:
+        built = await _build_raw(VID_W, VID_H, "raw")
+        if not built:
+            return False
+        mixed_video = built[0]
 
     # ── Step 3: add audio ─────────────────────────────────────────────────
     # Use -stream_loop so the video loops if somehow still shorter than audio.
@@ -316,13 +368,15 @@ async def _assemble_video(
         [
             "ffmpeg", "-y",
             "-stream_loop", "-1",
-            "-i", raw_mp4,
+            "-i", mixed_video,
             "-i", audio_path,
             "-map", "0:v",
             "-map", "1:a",
             "-c:v", "copy",
             "-c:a", "aac",
+            "-ar", "44100",
             "-t", f"{audio_dur:.3f}",
+            "-movflags", "+faststart",
             mixed_mp4,
         ],
         timeout=120,
@@ -348,6 +402,7 @@ async def _assemble_video(
                 "-map", "0:v", "-map", "[aout]",
                 "-c:v", "copy", "-c:a", "aac",
                 "-t", f"{audio_dur:.3f}",
+                "-movflags", "+faststart",
                 music_mp4,
             ],
             timeout=120,
@@ -360,10 +415,15 @@ async def _assemble_video(
 
     # ── Step 4: burn subtitles (Pillow PNG → ffmpeg overlay) ───────────────
     # Uses only the always-available `overlay` filter — no libass/libfreetype.
+    # Skipped when the Hyperframes layout already drew subtitles and hook.
     final_mp4 = os.path.join(workdir, "final.mp4")
-    subs_ok = await _burn_subtitles_pillow(
-        mixed_mp4, cues, final_mp4, workdir, hook_text=hook_text,
-    )
+    if layout_done:
+        subs_ok = True
+        shutil.copy2(mixed_mp4, final_mp4)
+    else:
+        subs_ok = await _burn_subtitles_pillow(
+            mixed_mp4, cues, final_mp4, workdir, hook_text=hook_text,
+        )
     if not subs_ok:
         logger.warning("Subtitle burn failed — sending video without subtitles")
         shutil.copy2(mixed_mp4, final_mp4)
