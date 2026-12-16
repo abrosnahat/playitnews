@@ -9,7 +9,9 @@ from config import (
     GEMINI_VIDEO_MODEL,
 )
 import gemini_keys
+import decisions
 from http_client import TransientHTTPError, retry_async
+from settings import settings
 
 logger = logging.getLogger(__name__)
 
@@ -421,6 +423,11 @@ async def is_relevant(title: str, prompt=None) -> bool:
     ``keywords`` is an optional list of lowercase substrings that mark a title
     as relevant without an LLM call. The code has no built-in topic of its
     own, so without a usable ``user`` prompt every title is accepted.
+
+    When ``GEMINI_DECISION_ENABLED`` is on and the config has a ``decision``
+    block (``{"instructions", "true_description", "false_description",
+    "threshold"}``), the title is judged by the Decisions API instead of the
+    chat prompt; any Decisions failure falls through to the prompt path.
     """
     title_lower = title.lower()
     keywords = prompt.get("keywords") if isinstance(prompt, dict) else None
@@ -428,6 +435,22 @@ async def is_relevant(title: str, prompt=None) -> bool:
         if isinstance(kw, str) and kw and kw.lower() in title_lower:
             logger.info("AI ?????? [+] (keyword '%s'): '%s'", kw.strip(), title[:70])
             return True
+
+    decision_cfg = prompt.get("decision") if isinstance(prompt, dict) else None
+    if isinstance(decision_cfg, dict) and decision_cfg.get("instructions") and decisions.enabled():
+        try:
+            p_yes = await decisions.yes_probability(
+                f"Headline: {title}",
+                decision_cfg["instructions"],
+                true_description=decision_cfg.get("true_description", ""),
+                false_description=decision_cfg.get("false_description", ""),
+            )
+            threshold = float(decision_cfg.get("threshold", settings.decisions.relevance_threshold))
+            result = p_yes >= threshold
+            logger.info("AI relevance (decisions) [%s] p=%.3f: '%s'", "+" if result else "-", p_yes, title[:70])
+            return result
+        except Exception as exc:  # noqa: BLE001 — fall back to the chat prompt
+            logger.warning("Decisions relevance failed (%s), falling back to the LLM prompt: %s", exc, title[:70])
 
     _sys, _user = _prompt_parts(prompt)
     if not _user:

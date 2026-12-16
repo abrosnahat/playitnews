@@ -264,6 +264,26 @@ class FactsSettings:
 
 
 @dataclass(frozen=True)
+class DecisionsSettings:
+    """Gemini Decisions API (calibrated yes/no answers, zero output tokens)."""
+    enabled: bool                   # GEMINI_DECISION_ENABLED — use it for the relevance filter / clip frame check
+    model: str
+    timeout_s: float
+    relevance_threshold: float      # default P(yes) needed to keep an article (project can override)
+    frame_match_threshold: float    # P(yes) below which a candidate clip frame is discarded
+
+    @classmethod
+    def load(cls) -> "DecisionsSettings":
+        return cls(
+            enabled=_bool("GEMINI_DECISION_ENABLED", False),
+            model=_str("GEMINI_DECISION_MODEL", "gemini-decision-2"),
+            timeout_s=_float("GEMINI_DECISION_TIMEOUT_S", 30.0),
+            relevance_threshold=_float("GEMINI_DECISION_RELEVANCE_THRESHOLD", 0.5),
+            frame_match_threshold=_float("GEMINI_DECISION_FRAME_THRESHOLD", 0.2),
+        )
+
+
+@dataclass(frozen=True)
 class DashboardSettings:
     cloudflared_log: str
     public_url: str
@@ -290,6 +310,7 @@ class Settings:
     footage: FootageSettings
     publishing: PublishingSettings
     facts: FactsSettings
+    decisions: DecisionsSettings
     dashboard: DashboardSettings
 
     @classmethod
@@ -301,6 +322,7 @@ class Settings:
             footage=FootageSettings.load(),
             publishing=PublishingSettings.load(),
             facts=FactsSettings.load(),
+            decisions=DecisionsSettings.load(),
             dashboard=DashboardSettings.load(),
         )
 

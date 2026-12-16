@@ -9,6 +9,7 @@ import uuid
 
 from settings import settings
 import config as _config
+import decisions
 import gemini_keys
 from video.common import _GENAI_OK, _genai, _get_audio_duration, _gtypes
 
@@ -31,6 +32,28 @@ logger = logging.getLogger(__name__)
 
 GEMINI_VISION_MODEL = settings.video.vision_model
 _FRAME_MATCH_VERIFY = settings.video.frame_match_verify
+
+_MATCH_QUESTION = (
+    "Does this frame plausibly belong to footage about that topic "
+    "(the right person, fight, event, or clearly relevant action)?"
+)
+_MATCH_TRUE = "The frame plausibly shows the topic, or you cannot tell it apart from relevant footage."
+_MATCH_FALSE = "The frame CLEARLY shows something unrelated: a different person, an ad/promo, an unrelated video, a blank/static title card."
+
+
+def _match_prompt(query: str) -> str:
+    """Generative-Vision prompt for the clip/query check (YES/NO answer)."""
+    return (
+        "This is a single frame sampled from a candidate B-roll video clip "
+        f"for a short news video about: \"{query}\".\n"
+        "Does this frame plausibly belong to footage about that topic "
+        "(the right person, fight, event, or clearly relevant action) — "
+        "as opposed to something CLEARLY unrelated (a different person, "
+        "an ad/promo, an unrelated video, a blank/static title card, etc.)?\n"
+        "If you are not sure, answer YES (only reject when you are confident "
+        "it's unrelated).\n"
+        "Answer with a single word: YES or NO."
+    )
 
 
 def _extract_mid_frame(video_path: str, out_path: str) -> bool:
@@ -102,6 +125,18 @@ async def _gemini_vision_generate(prompt: str, image_bytes: bytes, mime_type: st
     raise RuntimeError(f"Gemini Vision failed: {last_err}")
 
 
+async def _decision_frame_probability(query: str, image_bytes: bytes, usage: dict | None = None) -> float:
+    """P(frame is relevant to *query*) from the Decisions API."""
+    return await decisions.yes_probability(
+        [decisions.text_block(f"Candidate B-roll frame for a short news video about: \"{query}\"."),
+         decisions.image_block(image_bytes)],
+        _MATCH_QUESTION,
+        true_description=_MATCH_TRUE,
+        false_description=_MATCH_FALSE,
+        usage=usage,
+    )
+
+
 async def _clip_matches_query(clip_path: str, query: str, workdir: str) -> bool:
     """
     Ask Gemini Vision whether a representative frame of *clip_path* plausibly
@@ -109,7 +144,7 @@ async def _clip_matches_query(clip_path: str, query: str, workdir: str) -> bool:
     can't be determined (disabled, SDK missing, extraction/API failure) —
     it's a best-effort filter, never a hard gate.
     """
-    if not _FRAME_MATCH_VERIFY or not _GENAI_OK:
+    if not _FRAME_MATCH_VERIFY or not (_GENAI_OK or decisions.enabled()):
         return True
     frame_path = os.path.join(workdir, f"frame_{uuid.uuid4().hex[:8]}.jpg")
     try:
@@ -118,17 +153,18 @@ async def _clip_matches_query(clip_path: str, query: str, workdir: str) -> bool:
             return True
         with open(frame_path, "rb") as fh:
             image_bytes = fh.read()
-        prompt = (
-            "This is a single frame sampled from a candidate B-roll video clip "
-            f"for a short news video about: \"{query}\".\n"
-            "Does this frame plausibly belong to footage about that topic "
-            "(the right person, fight, event, or clearly relevant action) — "
-            "as opposed to something CLEARLY unrelated (a different person, "
-            "an ad/promo, an unrelated video, a blank/static title card, etc.)?\n"
-            "If you are not sure, answer YES (only reject when you are confident "
-            "it's unrelated).\n"
-            "Answer with a single word: YES or NO."
-        )
+        if decisions.enabled():
+            try:
+                p_yes = await _decision_frame_probability(query, image_bytes)
+                verdict = p_yes >= settings.decisions.frame_match_threshold
+                logger.info(
+                    "Gemini decisions check '%s' → %s p=%.3f (%s)",
+                    query, "MATCH" if verdict else "NO MATCH", p_yes, os.path.basename(clip_path),
+                )
+                return verdict
+            except Exception as exc:  # noqa: BLE001 — fall back to Gemini Vision
+                logger.debug("Decisions frame check failed for '%s': %s — falling back to Vision", query, exc)
+        prompt = _match_prompt(query)
         answer = await _gemini_vision_generate(prompt, image_bytes)
         verdict = answer.strip().upper().startswith("Y") if answer else True
         logger.info(

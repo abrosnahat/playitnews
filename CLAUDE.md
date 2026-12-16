@@ -57,6 +57,7 @@ word-level subtitles and scene-matched footage → publishes to:
 | `scraper.py` | Shared helpers: `Article`, `fetch`, image download, HLS / YouTube / VK embed video download (`yt-dlp`). Its own `scrape_article` is the legacy generic parser. |
 | `ai_adapter.py` | All LLM calls (Google Gemini/Gemma): `adapt_article(lang=)`, Threads adaptation, relevance filter, search-query / entity extraction, title translation, thumbnail hook, video script, caption segment picking. Built-in prompts (`_ADAPT_DEFAULTS`, `_SCRIPT_DEFAULTS`) are **topic-neutral fallbacks only**. |
 | `gemini_keys.py` | Rotates `GEMINI_API_KEY_N` keys on quota errors; state shared across processes via `gemini_key_state.json`. |
+| `decisions.py` | Gemini Decisions API client (`gemini-decision-2`, plain REST, zero output tokens): `ask` / `yes_probability` return calibrated probabilities. Used (opt-in, `GEMINI_DECISION_ENABLED=1`) by `ai_adapter.is_relevant` (via `ai.relevance.decision` in `projects.json`) and `video.clips.vision` (clip-frame check), always falling back to the generative path on `DecisionError`. CLI `python -m decisions compare [frames\|relevance\|all] [--negatives FILE]` benchmarks it against the generative path. |
 | `bot.py` | Telegram notifications to the admin (link to dashboard). |
 | `database.py` | SQLite `data.db` (WAL) — seen articles, scheduled posts (`list_posts` feed query, media paths via `add_media_path(kind=)`, `set/get_generated_video_path(lang=)`, published platforms) and the `tasks` / `task_events` tables. Schema + migrations live in `init_db()`. |
 | `footage_db.py` | Local FOOTAGE DATABASE: downloads a YouTube channel's Shorts, tags with Gemini Vision, embeddings, scene matching (`match_scenes`), maintenance (`relabel` / `retag` / `trim` / `remove`); CLI `download` / `index` / `search` / `stats`. Enabled per project via `video.footage_db`. |
@@ -136,7 +137,7 @@ Secrets and core identity live in `.env` (read by `config.py`). Key vars:
 Tuning / integration vars are read **only** by `settings.py` (sectioned, with
 defaults documented there): `TTS_*`, `GEMINI_TTS_*`, `CLOUDFLARE_*`,
 `HOOK_CARD_SEC`, `VIDEO_ENCODER`, `YT_COOKIES_*`, `GEMINI_VISION_MODEL`,
-`FRAME_MATCH_VERIFY`, `SMART_*`, `FOOTAGE_*`, `GITHUB_MEDIA_*`,
+`FRAME_MATCH_VERIFY`, `GEMINI_DECISION_*`, `SMART_*`, `FOOTAGE_*`, `GITHUB_MEDIA_*`,
 `INSTAGRAM_API_SNI`, `FIGHTER_FACTS_*`, `CLOUDFLARED_LOG`,
 `DASHBOARD_PUBLIC_URL`, `VIDEO_MONTAGE`, `HYPERFRAMES_CLI`, `HYPERFRAMES_TIMEOUT_S`, `VIDEO_INFOGRAPHICS_MAX` (0 disables cards). `settings` re-reads `.env` when the file changes, so
 tokens can be rotated without a restart.
