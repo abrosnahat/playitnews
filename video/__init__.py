@@ -20,12 +20,14 @@ Layout:
 
 Public API (re-exported here):
     create_short_video, fetch_footage_clips, download_full_yt_video,
-    synthesize_gemini_tts_standalone, GEMINI_VOICE_NAMES,
-    GEMINI_TTS_VOICE_EN, GEMINI_TTS_VOICE_RU, TTS_BACKEND, HOOK_CARD_SEC
+    synthesize_gemini_tts_standalone, GEMINI_VOICE_NAMES, GEMINI_VOICE_INFO,
+    get_voice_sample, GEMINI_TTS_VOICE_EN, GEMINI_TTS_VOICE_RU, TTS_BACKEND, HOOK_CARD_SEC
 """
 from video.common import HOOK_CARD_SEC
 from video.tts.gemini import GEMINI_TTS_VOICE_EN, GEMINI_TTS_VOICE_RU, TTS_BACKEND
-from video.tts.synth import GEMINI_VOICE_NAMES, synthesize_gemini_tts_standalone
+from video.tts.synth import (
+    GEMINI_VOICE_INFO, GEMINI_VOICE_NAMES, get_voice_sample, synthesize_gemini_tts_standalone,
+)
 from video.clips.youtube import _download_full_yt_video as download_full_yt_video
 from video.clips.fetch import fetch_footage_clips
 from video.pipeline import create_short_video
@@ -36,6 +38,8 @@ __all__ = [
     "GEMINI_TTS_VOICE_EN",
     "GEMINI_TTS_VOICE_RU",
     "GEMINI_VOICE_NAMES",
+    "GEMINI_VOICE_INFO",
+    "get_voice_sample",
     "synthesize_gemini_tts_standalone",
     "download_full_yt_video",
     "fetch_footage_clips",

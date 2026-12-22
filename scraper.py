@@ -307,6 +307,14 @@ async def download_videos(
                     logger.warning("Не удалось скачать VK видео: %s", vk_url)
                     youtube_urls.append(vk_url)
 
+        elif embed["type"] == "direct":
+            # "id" is a direct mp4 URL (e.g. a Telegram channel preview video)
+            path = await _download_direct_video(session, embed["id"])
+            if path:
+                video_paths.append(path)
+            else:
+                logger.warning("Не удалось скачать видео: %s", embed["id"].split("?", 1)[0])
+
         elif embed["type"] == "playground":
             for attempt in range(1, 4):
                 m3u8_url = await _fetch_playground_m3u8(session, embed["id"])
@@ -346,6 +354,34 @@ async def download_videos(
                     await asyncio.sleep(2.0 * attempt)
 
     return youtube_urls, video_paths
+
+
+async def _download_direct_video(session: aiohttp.ClientSession, url: str) -> Optional[str]:
+    """Download a plain mp4 by URL. Returns local path or None."""
+    key = hashlib.md5(url.split("?", 1)[0].encode()).hexdigest()
+    path = os.path.join(VIDEOS_DIR, f"direct_{key}.mp4")
+    if os.path.exists(path) and os.path.getsize(path) > 10240:
+        return path
+    for attempt in range(1, 4):
+        try:
+            async with session.get(url, headers=HEADERS, timeout=aiohttp.ClientTimeout(total=600), ssl=SSL_CONTEXT) as resp:
+                if resp.status != 200:
+                    logger.warning("Видео HTTP %s (попытка %d/3)", resp.status, attempt)
+                    break  # non-retriable
+                tmp = path + ".part"
+                with open(tmp, "wb") as f:
+                    async for chunk in resp.content.iter_chunked(1 << 20):
+                        f.write(chunk)
+                if os.path.getsize(tmp) <= 10240:
+                    os.remove(tmp)
+                    return None
+                os.replace(tmp, path)
+                return path
+        except Exception as exc:
+            logger.warning("Не удалось скачать видео (попытка %d/3): %s", attempt, exc)
+            if attempt < 3:
+                await asyncio.sleep(3.0 * attempt)
+    return None
 
 
 async def _download_youtube_video(video_id: str) -> Optional[str]:

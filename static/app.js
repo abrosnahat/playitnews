@@ -1699,6 +1699,58 @@ async function loadTtsVoices() {
   return _ttsVoicesData;
 }
 
+const _TTS_GENDER = { female: "♀ Female", male: "♂ Male" };
+
+let _ttsPreviewAudio = null;
+
+function _ttsStopPreview(btn) {
+  if (_ttsPreviewAudio) {
+    _ttsPreviewAudio.pause();
+    _ttsPreviewAudio = null;
+  }
+  if (btn) {
+    btn.disabled = false;
+    btn.textContent = "▶ Preview";
+  }
+}
+
+async function previewTtsVoice() {
+  const btn = document.getElementById("ttsPreview");
+  if (_ttsPreviewAudio) {
+    _ttsStopPreview(btn);
+    return;
+  }
+  const voice = document.getElementById("ttsVoice").value;
+  const lang = document.querySelector('#ttsLang input[name="ttslang"]:checked')?.value || "en";
+  if (!voice) return;
+
+  btn.disabled = true;
+  btn.textContent = "Loading…";
+  try {
+    // Samples are generated on first request and cached server-side, so fetch fully before playing.
+    const res = await fetch(`/api/tts/sample?voice=${enc(voice)}&lang=${enc(lang)}`);
+    if (!res.ok) {
+      const err = await res.json().catch(() => ({}));
+      throw new Error(err.error || `HTTP ${res.status}`);
+    }
+    const url = URL.createObjectURL(await res.blob());
+    const audio = new Audio(url);
+    _ttsPreviewAudio = audio;
+    const done = () => {
+      URL.revokeObjectURL(url);
+      if (_ttsPreviewAudio === audio) _ttsStopPreview(btn);
+    };
+    audio.addEventListener("ended", done);
+    audio.addEventListener("error", done);
+    btn.disabled = false;
+    btn.textContent = "■ Stop";
+    await audio.play();
+  } catch (e) {
+    _ttsStopPreview(btn);
+    toast(`Preview failed: ${e.message}`, "error");
+  }
+}
+
 function _ttsApplyDefaultVoice() {
   const lang = document.querySelector('#ttsLang input[name="ttslang"]:checked')?.value || "en";
   const sel = document.getElementById("ttsVoice");
@@ -1710,10 +1762,13 @@ async function openTtsModal() {
   const data = await loadTtsVoices();
   const sel = document.getElementById("ttsVoice");
   if (!sel.options.length) {
-    sel.innerHTML = data.voices.map((v) => `<option value="${v}">${v}</option>`).join("");
+    sel.innerHTML = data.voices
+      .map((v) => `<option value="${escA(v.name)}">${escA(v.name)} — ${_TTS_GENDER[v.gender] || v.gender}, ${escA(v.style)}</option>`)
+      .join("");
     document
       .querySelectorAll('#ttsLang input[name="ttslang"]')
       .forEach((el) => el.addEventListener("change", _ttsApplyDefaultVoice));
+    sel.addEventListener("change", () => _ttsStopPreview(document.getElementById("ttsPreview")));
   }
   _ttsApplyDefaultVoice();
   document.getElementById("ttsResultWrap").style.display = "none";
@@ -1722,6 +1777,7 @@ async function openTtsModal() {
 }
 
 function closeTtsModal() {
+  _ttsStopPreview(document.getElementById("ttsPreview"));
   document.getElementById("ttsModal").classList.remove("open");
 }
 

@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import logging
 
-from flask import Blueprint, jsonify, request
+from flask import Blueprint, jsonify, request, send_file
 
 import video
 from services.common import run_async
@@ -15,12 +15,30 @@ logger = logging.getLogger(__name__)
 
 @bp.route("/api/tts/voices")
 def api_tts_voices():
-    """List available Gemini TTS voice names + the configured EN/RU defaults."""
+    """List Gemini TTS voices (name, gender, style) + the configured EN/RU defaults."""
     return jsonify({
-        "voices": video.GEMINI_VOICE_NAMES,
+        "voices": [
+            {"name": n, "gender": video.GEMINI_VOICE_INFO[n][0], "style": video.GEMINI_VOICE_INFO[n][1]}
+            for n in video.GEMINI_VOICE_NAMES
+        ],
         "default_en": video.GEMINI_TTS_VOICE_EN,
         "default_ru": video.GEMINI_TTS_VOICE_RU,
     })
+
+
+@bp.route("/api/tts/sample")
+def api_tts_sample():
+    """Short cached audio preview of a voice (generated on first request)."""
+    voice = (request.args.get("voice") or "").strip()
+    lang = (request.args.get("lang") or "en").strip().lower()
+    if voice not in video.GEMINI_VOICE_INFO:
+        return error("unknown voice", 404)
+    try:
+        path = run_async(video.get_voice_sample(voice, lang))
+    except Exception as exc:
+        logger.exception("Voice sample generation failed")
+        return error(str(exc), 500)
+    return send_file(path, mimetype="audio/wav", conditional=True)
 
 
 @bp.route("/api/tts/generate", methods=["POST"])

@@ -116,13 +116,29 @@ async def _synthesize_voice_gemini(
     return audio_path, word_cues
 
 
-_GEMINI_VOICE_NAMES = {
-    # 30 voices from the Gemini TTS docs (June 2026).
-    "Zephyr", "Puck", "Charon", "Kore", "Fenrir", "Leda", "Orus", "Aoede",
-    "Callirrhoe", "Autonoe", "Enceladus", "Iapetus", "Umbriel", "Algieba",
-    "Despina", "Erinome", "Algenib", "Rasalgethi", "Laomedeia", "Achernar",
-    "Alnilam", "Schedar", "Gacrux", "Pulcherrima", "Achird", "Zubenelgenubi",
-    "Vindemiatrix", "Sadachbia", "Sadaltager", "Sulafat",
+# 30 voices from the Gemini TTS docs (June 2026): name -> (gender, style).
+GEMINI_VOICE_INFO = {
+    "Zephyr": ("female", "Bright"), "Puck": ("male", "Upbeat"),
+    "Charon": ("male", "Informative"), "Kore": ("female", "Firm"),
+    "Fenrir": ("male", "Excitable"), "Leda": ("female", "Youthful"),
+    "Orus": ("male", "Firm"), "Aoede": ("female", "Breezy"),
+    "Callirrhoe": ("female", "Easy-going"), "Autonoe": ("female", "Bright"),
+    "Enceladus": ("male", "Breathy"), "Iapetus": ("male", "Clear"),
+    "Umbriel": ("male", "Easy-going"), "Algieba": ("male", "Smooth"),
+    "Despina": ("female", "Smooth"), "Erinome": ("female", "Clear"),
+    "Algenib": ("male", "Gravelly"), "Rasalgethi": ("male", "Informative"),
+    "Laomedeia": ("female", "Upbeat"), "Achernar": ("female", "Soft"),
+    "Alnilam": ("male", "Firm"), "Schedar": ("male", "Even"),
+    "Gacrux": ("female", "Mature"), "Pulcherrima": ("female", "Forward"),
+    "Achird": ("male", "Friendly"), "Zubenelgenubi": ("male", "Casual"),
+    "Vindemiatrix": ("female", "Gentle"), "Sadachbia": ("female", "Lively"),
+    "Sadaltager": ("male", "Knowledgeable"), "Sulafat": ("female", "Warm"),
+}
+_GEMINI_VOICE_NAMES = set(GEMINI_VOICE_INFO)
+
+_VOICE_SAMPLE_TEXT = {
+    "en": "Breaking news from the octagon tonight. This is how I sound.",
+    "ru": "Срочные новости из октагона. Вот так звучит мой голос.",
 }
 
 
@@ -149,6 +165,30 @@ def _gemini_speed_prompt(speed: float, lang: str) -> str:
     base_wpm = 130 if lang == "ru" else 150   # natural conversational pace
     wpm = round(base_wpm * speed)
     return f"natural pace, approximately {wpm} words per minute"
+
+
+async def get_voice_sample(voice: str, lang: str = "en", max_retries: int = 3) -> str:
+    """Short audio preview of a Gemini voice, generated once and cached on disk."""
+    if not _is_gemini_voice_name(voice):
+        raise RuntimeError(f"Unknown voice: {voice}")
+    lang = "ru" if (lang or "").strip().lower() == "ru" else "en"
+
+    out_dir = os.path.join(VIDEOS_DIR, "tts_samples")
+    os.makedirs(out_dir, exist_ok=True)
+    path = os.path.join(out_dir, f"{voice}_{lang}.wav")
+    if os.path.isfile(path) and os.path.getsize(path) > 1024:
+        return path
+
+    if not _GENAI_OK:
+        raise RuntimeError("google-genai SDK not installed. Run: pip install google-genai")
+    wav_bytes = await _gemini_tts_generate(
+        _VOICE_SAMPLE_TEXT[lang], voice, _gemini_speed_prompt(1.0, lang), max_retries,
+    )
+    tmp = f"{path}.{uuid.uuid4().hex[:6]}.tmp"
+    with open(tmp, "wb") as fh:
+        fh.write(wav_bytes)
+    os.replace(tmp, path)
+    return path
 
 
 async def synthesize_gemini_tts_standalone(
