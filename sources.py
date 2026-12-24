@@ -138,8 +138,12 @@ class TelegramChannelSource:
 
     Spec (projects.json → ``source``): ``"telegram:<channel>"`` or
     ``{"type": "telegram", "channel": "...", "cut_markers": [...],
-    "skip_markers": [...], "min_chars": 40, "max_age_hours": 48}``.
+    "skip_markers": [...], "require_markers": [...], "min_chars": 40,
+    "max_age_hours": 48}``.
 
+    * ``require_markers`` — whitelist: if set, only posts whose raw text
+      contains at least one of them are taken (e.g. the channel's signature
+      that is present on news but not on ads);
     * ``cut_markers`` — the post text is cut from the first line containing
       one of them (ad / signature footers);
     * ``skip_markers`` — posts containing any of them (after cutting) are ignored;
@@ -151,8 +155,9 @@ class TelegramChannelSource:
     BASE = "https://t.me"
 
     def __init__(self, channel: str, cut_markers=(), skip_markers=(),
-                 min_chars: int = 40, max_age_hours: float = 48):
+                 min_chars: int = 40, max_age_hours: float = 48, require_markers=()):
         self.channel = channel.lstrip("@").strip("/")
+        self.require_markers = [m.lower() for m in require_markers if m]
         self.cut_markers = [m.lower() for m in cut_markers if m]
         self.skip_markers = [m.lower() for m in skip_markers if m]
         self.min_chars = int(min_chars)
@@ -190,7 +195,9 @@ class TelegramChannelSource:
         post = msg.get("data-post", "")
         if not post:
             return None
-        text = self._clean_text(msg.select_one(".tgme_widget_message_text"))
+        text_node = msg.select_one(".tgme_widget_message_text")
+        raw_low = text_node.get_text(" ").lower() if text_node else ""
+        text = self._clean_text(text_node)
         date_tag = msg.select_one(".tgme_widget_message_date time")
         published = None
         if date_tag and date_tag.get("datetime"):
@@ -219,11 +226,12 @@ class TelegramChannelSource:
             "image_urls": image_urls,
             "pg_embeds": embeds,
             "forwarded": bool(msg.select_one(".tgme_widget_message_forwarded_from")),
+            "required_ok": not self.require_markers or any(m in raw_low for m in self.require_markers),
         }
 
     def _is_wanted(self, item: dict) -> bool:
         text = item["text"]
-        if item["forwarded"] or len(text) < self.min_chars:
+        if item["forwarded"] or not item["required_ok"] or len(text) < self.min_chars:
             return False
         low = text.lower()
         if any(m in low for m in self.skip_markers):
@@ -302,6 +310,7 @@ def _build_source(spec) -> NewsSource:
                 spec["channel"],
                 cut_markers=spec.get("cut_markers") or (),
                 skip_markers=spec.get("skip_markers") or (),
+                require_markers=spec.get("require_markers") or (),
                 min_chars=spec.get("min_chars", 40),
                 max_age_hours=spec.get("max_age_hours", 48),
             )

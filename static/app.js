@@ -439,7 +439,7 @@ ${hasTgRu ? `<button class="btn btn-outline btn-sm" style="flex:1" data-action="
 </div>
 <div class="switch-grid">
   <label class="switch-row">
-    <input id="incImg_${p.id}" type="checkbox">
+    <input id="incImg_${p.id}" type="checkbox" checked>
     <span class="switch-head"><span class="switch-icon">${ICON.image}</span><span class="switch-label">Include article images</span></span>
     <span class="switch-track"></span>
   </label>

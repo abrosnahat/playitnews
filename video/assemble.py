@@ -61,6 +61,9 @@ def _make_image_segment(
 ) -> bool:
     """Create a fixed-duration silent video segment from a still image.
 
+    With VIDEO_FOOTAGE_ZOOM > 0 every image gets the same smooth centre push-in
+    as footage shots (cover-fit, centre-cropped). With 0 the legacy motion is used:
+
     Landscape images (AR ≥ target):
       – Scaled to fill height; L→R pan reveals the full image width.
 
@@ -69,12 +72,24 @@ def _make_image_segment(
     """
     fps      = VID_FPS
     n_frames = max(1, round(duration * fps))
+    push     = settings.video.footage_zoom
 
     orig_w, orig_h = _probe_image_dims(img_path)
     img_ar = orig_w / max(orig_h, 1)
     vid_ar = target_w / target_h
 
-    if img_ar >= vid_ar:
+    if push > 0:
+        # 2× working resolution keeps zoompan's sub-pixel steps from jittering;
+        # sine in-out ease from 1.0 to 1+push over the whole segment.
+        vf = (
+            f"scale={target_w * 2}:{target_h * 2}:force_original_aspect_ratio=increase,"
+            f"crop={target_w * 2}:{target_h * 2},"
+            f"zoompan=z='1+{push:.4f}*(1-cos(PI*min(on/{n_frames},1)))/2'"
+            f":x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)'"
+            f":d=1:s={target_w}x{target_h}:fps={fps},"
+            f"setsar=1"
+        )
+    elif img_ar >= vid_ar:
         # Landscape: scale to full frame height, pan L→R to reveal full picture.
         pan_h = target_h
         pan_w = max(target_w + 2, (int(pan_h * img_ar + 0.5) // 2) * 2)
@@ -132,6 +147,31 @@ def _make_video_segment(
     ss_args = ["-ss", f"{skip_secs:.3f}"]
     zoom_w = int(target_w * FOOTAGE_ZOOM) // 2 * 2
     zoom_h = int(target_h * FOOTAGE_ZOOM) // 2 * 2
+    push = settings.video.footage_zoom
+    if push > 0:
+        # Smooth push-in: work at 2× resolution so zoompan's sub-pixel steps do
+        # not jitter, then ease (sine in-out) from 1.0 to 1+push over the shot.
+        frames = max(1, round(duration * VID_FPS))
+        vf = (
+            f"setpts=PTS/{FOOTAGE_SPEED},"
+            f"scale={zoom_w * 2}:{zoom_h * 2}:force_original_aspect_ratio=increase,"
+            f"crop={target_w * 2}:{target_h * 2},"
+            f"fps={VID_FPS},"
+            f"zoompan=z='1+{push:.4f}*(1-cos(PI*min(on/{frames},1)))/2'"
+            f":x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)'"
+            f":d=1:s={target_w}x{target_h}:fps={VID_FPS},"
+            f"setsar=1,"
+            f"{FOOTAGE_GRADE_VF}"
+        )
+    else:
+        vf = (
+            f"setpts=PTS/{FOOTAGE_SPEED},"
+            f"scale={zoom_w}:{zoom_h}:force_original_aspect_ratio=increase,"
+            f"crop={target_w}:{target_h},"
+            f"setsar=1,"
+            f"fps={VID_FPS},"
+            f"{FOOTAGE_GRADE_VF}"
+        )
     return _run(
         [
             "ffmpeg", "-y",
@@ -139,14 +179,7 @@ def _make_video_segment(
         ] + ss_args + [
             "-i", vid_path,
             "-t", f"{duration:.3f}",
-            "-vf", (
-                f"setpts=PTS/{FOOTAGE_SPEED},"
-                f"scale={zoom_w}:{zoom_h}:force_original_aspect_ratio=increase,"
-                f"crop={target_w}:{target_h},"
-                f"setsar=1,"
-                f"fps={VID_FPS},"
-                f"{FOOTAGE_GRADE_VF}"
-            ),
+            "-vf", vf,
             *_video_encoder_args(crf=23),
             "-pix_fmt", "yuv420p",
             "-an",

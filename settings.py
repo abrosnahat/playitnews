@@ -114,6 +114,7 @@ class VideoSettings:
     hf_cli: str                     # HYPERFRAMES_CLI — npm spec run through npx (pinned for reproducible renders)
     hf_timeout_s: float             # HYPERFRAMES_TIMEOUT_S — hard limit for one render
     infographics_max: int           # VIDEO_INFOGRAPHICS_MAX — max infographic cards per video (0 = off)
+    footage_zoom: float             # VIDEO_FOOTAGE_ZOOM — smooth push-in over each footage shot (0.08 = +8 % by the end; 0 = off)
 
     @classmethod
     def load(cls) -> "VideoSettings":
@@ -131,6 +132,7 @@ class VideoSettings:
             hf_cli=_str("HYPERFRAMES_CLI", "hyperframes@0.10.43"),
             hf_timeout_s=_float("HYPERFRAMES_TIMEOUT_S", 900.0),
             infographics_max=max(0, _int("VIDEO_INFOGRAPHICS_MAX", 2)),
+            footage_zoom=min(0.5, max(0.0, _float("VIDEO_FOOTAGE_ZOOM", 0.08))),
         )
 
     @property

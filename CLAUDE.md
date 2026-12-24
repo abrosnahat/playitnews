@@ -139,7 +139,7 @@ defaults documented there): `TTS_*`, `GEMINI_TTS_*`, `CLOUDFLARE_*`,
 `HOOK_CARD_SEC`, `VIDEO_ENCODER`, `YT_COOKIES_*`, `GEMINI_VISION_MODEL`,
 `FRAME_MATCH_VERIFY`, `GEMINI_DECISION_*`, `SMART_*`, `FOOTAGE_*`, `GITHUB_MEDIA_*`,
 `INSTAGRAM_API_SNI`, `FIGHTER_FACTS_*`, `CLOUDFLARED_LOG`,
-`DASHBOARD_PUBLIC_URL`, `VIDEO_MONTAGE`, `HYPERFRAMES_CLI`, `HYPERFRAMES_TIMEOUT_S`, `VIDEO_INFOGRAPHICS_MAX` (0 disables cards). `settings` re-reads `.env` when the file changes, so
+`DASHBOARD_PUBLIC_URL`, `VIDEO_MONTAGE`, `HYPERFRAMES_CLI`, `HYPERFRAMES_TIMEOUT_S`, `VIDEO_INFOGRAPHICS_MAX` (0 disables cards), `VIDEO_FOOTAGE_ZOOM` (smooth push-in per footage shot and per inserted photo, default `0.08` = +8 %, 0 disables). `settings` re-reads `.env` when the file changes, so
 tokens can be rotated without a restart.
 
 Everything project-specific lives in `projects.json` (gitignored): `title`,

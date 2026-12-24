@@ -60,6 +60,16 @@ def test_listing_filters_and_titles(monkeypatch):
     }]
 
 
+def test_require_markers_whitelist(monkeypatch):
+    _patch_fetch(monkeypatch)
+    src = sources.TelegramChannelSource("chan", require_markers=["Промокоды"], min_chars=20, max_age_hours=48)
+    assert [l["url"] for l in asyncio.run(src.get_latest_links(None))] == [
+        "https://t.me/chan/3", "https://t.me/chan/2",
+    ]
+    src = sources.TelegramChannelSource("chan", require_markers=["нет такого"], min_chars=20)
+    assert asyncio.run(src.get_latest_links(None)) == []
+
+
 def test_scrape_cuts_footer_and_collects_media(monkeypatch):
     urls = _patch_fetch(monkeypatch)
     art = asyncio.run(_source().scrape_article(None, "https://t.me/chan/2"))
